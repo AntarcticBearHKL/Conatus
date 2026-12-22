@@ -402,7 +402,12 @@ final class LiveHudOverlay {
             }
             ownUiNotified = false;
             overlayVisible = true;
-            notifyOwnUi(false);
+            // Force-clear the session's own-UI pause flag even if ownUiNotified was
+            // already false locally (e.g. after the invisible launch activity closed).
+            try {
+                LiveAgentSession.setOwnUiForeground(false);
+            } catch (Throwable ignored) {
+            }
             LiveAnnotationOverlay.setVisible(true);
             showCurrentOverlay();
             // Re-check after the transition settles.
@@ -809,11 +814,6 @@ final class LiveHudOverlay {
                 LiveAgentSession s = LiveAgentSession.current();
                 if (s != null) s.toggleProactive();
             });
-            View tts = root.findViewById(R.id.live_chip_tts);
-            if (tts != null) tts.setOnClickListener(v -> {
-                LiveAgentSession s = LiveAgentSession.current();
-                if (s != null) s.toggleSpeaker();
-            });
             View thinking = root.findViewById(R.id.live_chip_thinking);
             if (thinking != null) thinking.setOnClickListener(v -> {
                 LiveAgentSession s = LiveAgentSession.current();
@@ -917,7 +917,7 @@ final class LiveHudOverlay {
             }
             TextView hint = panel.findViewById(R.id.live_model_picker_hint);
             if (hint != null) {
-                hint.setText("切换模型会重连 Gemini Live 会话；模型来自 设置 → Live Provider（Google AI Studio）");
+                hint.setText("切换模型下一轮请求生效；模型来自 设置 → Live Provider（Gemini 文本/视觉）");
                 hint.setTextColor(service.getColor(R.color.muted));
             }
             refreshModelPickerState();
@@ -1118,8 +1118,6 @@ final class LiveHudOverlay {
                 session.isAnnotationsEnabled() ? "注释 ON" : "注释 OFF");
         styleChip(panel, R.id.live_chip_proactive, session.isProactiveEnabled(), false,
                 session.isProactiveEnabled() ? "主动陪伴 ON" : "主动陪伴 OFF");
-        styleChip(panel, R.id.live_chip_tts, session.isSpeakerEnabled(), false,
-                session.isSpeakerEnabled() ? "语音播放 ON" : "语音播放 OFF");
         styleChip(panel, R.id.live_chip_thinking, session.isThinkingEnabled(), false,
                 session.isThinkingEnabled() ? "思考 ON" : "思考 OFF");
 
@@ -1191,7 +1189,7 @@ final class LiveHudOverlay {
         if (interrupt != null) {
             boolean working = session.isTurnActive();
             interrupt.setAlpha(working ? 1f : 0.55f);
-            interrupt.setText(working ? "打断" : "待命");
+            interrupt.setText(working ? "取消当前" : "待命");
         }
     }
 

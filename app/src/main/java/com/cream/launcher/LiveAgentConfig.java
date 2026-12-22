@@ -7,14 +7,13 @@ import android.text.TextUtils;
 import java.util.Locale;
 
 /**
- * Resolves the Gemini Live runtime for PRISM DIVE's floating duplex agent.
+ * Resolves the Gemini text/vision model runtime for PRISM DIVE Live.
  *
- * <p>The live pipeline reads only the dedicated Live Provider slot
+ * <p>Live reads only the dedicated Live Provider slot
  * ({@link ProviderStore#MODE_LIVE}), independent from the normal LLM Provider
- * and AR Provider. Live Provider is expected to be Google AI Studio
- * ({@code google-generative} base URL + Gemini API key). Supported realtime
- * models are {@code gemini-live-1} and {@code gemini-live-duplex-1}; the HUD
- * picker stores a compatible model override in {@link #PREF_MODEL}.</p>
+ * and AR Provider. The floating live agent uses local VAD audio capture plus
+ * on-demand screen frames and calls a Gemini text-output model (default
+ * {@code gemini-helium}); Gemini Live speech-output models are not used.</p>
  */
 final class LiveAgentConfig {
     static final String PREFS = "prism_live_agent";
@@ -22,7 +21,6 @@ final class LiveAgentConfig {
     static final String PREF_LAST_MODE = "mode";
     static final String PREF_ANNOTATIONS = "annotations";
     static final String PREF_PROACTIVE = "proactive";
-    static final String PREF_SPEAKER = "speaker";
     static final String PREF_THINKING = "thinking";
 
     static final int MODE_DRIVE = 0;
@@ -31,15 +29,13 @@ final class LiveAgentConfig {
     static final String PROVIDER_LABEL = "Live Provider";
     static final String PROTOCOL_GOOGLE = "google-generative";
     static final String GOOGLE_BASE_URL = "https://generativelanguage.googleapis.com/v1beta";
-    static final String LIVE_WS_URL =
-            "wss://generativelanguage.googleapis.com/v1beta/interactions/live";
 
-    static final String MODEL_LIVE_1 = "gemini-live-1";
-    static final String MODEL_DUPLEX_1 = "gemini-live-duplex-1";
+    static final String MODEL_HELIUM = "gemini-helium";
+    static final String MODEL_FLASH_LITE = "gemini-3.5-flash-lite";
 
-    /** Gemini Live presets shown in the HUD picker; any custom Gemini model id is also accepted. */
+    /** Presets shown in the HUD picker; any compatible Gemini text model id can also be entered. */
     static final String[] GOOGLE_PRESET_MODEL_IDS = {
-            MODEL_LIVE_1, MODEL_DUPLEX_1
+            MODEL_HELIUM, MODEL_FLASH_LITE
     };
 
     static final class Config {
@@ -67,10 +63,6 @@ final class LiveAgentConfig {
             return PROTOCOL_GOOGLE.equalsIgnoreCase(protocol);
         }
 
-        boolean isDuplex() {
-            return modelId != null && modelId.toLowerCase(Locale.ROOT).contains("duplex");
-        }
-
         String displayName() {
             if (!hasModel()) return "未选择模型 · " + providerLabel;
             return modelLabel + " · " + providerLabel;
@@ -95,8 +87,6 @@ final class LiveAgentConfig {
             applyLiveProvider(config, live, prefs);
             return config;
         }
-        // Live Provider state exists but its provider is disabled, or no state yet:
-        // never borrow the normal LLM / AR provider or legacy OpenCode key.
         String prefModel = normalizeModel(prefs.getString(PREF_MODEL, ""));
         config.modelId = prefModel;
         config.modelLabel = modelLabel(prefModel);
@@ -137,14 +127,17 @@ final class LiveAgentConfig {
     private static boolean modelCompatible(String protocol, String model) {
         if (model == null || model.isEmpty()) return false;
         if (PROTOCOL_GOOGLE.equalsIgnoreCase(protocol)) {
-            // Only Gemini Live realtime models can drive the duplex pipeline; ignore stale
-            // generateContent model overrides left over from the old screenshot pipeline.
-            return model.toLowerCase(Locale.ROOT).startsWith("gemini-live");
+            String id = model.toLowerCase(Locale.ROOT);
+            // Only Gemini text-output models are valid for the local-VAD Live pipeline;
+            // ignore stale Live API / media-generation overrides from older versions.
+            return !(id.contains("live") || id.contains("robotics") || id.contains("transcribe")
+                    || id.contains("tts") || id.contains("image") || id.contains("embedding")
+                    || id.contains("decision") || id.contains("lyria") || id.contains("omni"));
         }
         return true;
     }
 
-    /** Writes the key into the Live Provider slot (creating the default Google/Gemini Live state if needed). */
+    /** Writes the key into the Live Provider slot (creating the default Google state if needed). */
     static void saveKey(Context context, String key) {
         if (context == null) return;
         ProviderStore.ensureDefaultLiveState(context, clean(key));
@@ -167,7 +160,6 @@ final class LiveAgentConfig {
         return resolve(context).hasModel();
     }
 
-    /** Preset model ids shown in the HUD picker. */
     static String[] presetModelIds(Context context) {
         return GOOGLE_PRESET_MODEL_IDS;
     }
@@ -176,20 +168,21 @@ final class LiveAgentConfig {
         String id = normalizeModel(modelId);
         if (id.isEmpty()) return "";
         switch (id.toLowerCase(Locale.ROOT)) {
-            case MODEL_LIVE_1:
-                return "Gemini Live 1";
-            case MODEL_DUPLEX_1:
-                return "Gemini Live Duplex 1";
-            case "gemini-4-live":
-                return "Gemini 4 Live";
+            case MODEL_HELIUM:
+            case "gemini-4-helium":
+                return "Gemini Helium";
+            case MODEL_FLASH_LITE:
+                return "Gemini 3.5 Flash-Lite";
+            case "gemini-3.8-flash":
+                return "Gemini 3.8 Flash";
+            case "gemini-3.1-flash-lite":
+                return "Gemini 3.1 Flash-Lite";
             case "gemini-4-hydrogen":
                 return "Gemini 4 Hydrogen";
             case "gemini-4-neon":
                 return "Gemini 4 Neon";
             case "gemini-4-carbon":
                 return "Gemini 4 Carbon";
-            case "gemini-3.5-flash":
-                return "Gemini 3.5 Flash";
             default:
                 return id;
         }

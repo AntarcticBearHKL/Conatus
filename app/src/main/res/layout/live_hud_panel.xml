@@ -134,7 +134,7 @@
                 android:paddingEnd="14dp"
                 android:paddingBottom="8dp"
                 android:singleLine="true"
-                android:text="Gemini Live 1"
+                android:text="Gemini Helium"
                 android:textColor="@color/ink_soft"
                 android:textSize="13sp" />
 
@@ -151,7 +151,7 @@
                 android:paddingEnd="14dp"
                 android:paddingBottom="8dp"
                 android:singleLine="true"
-                android:text="Gemini Live Duplex 1"
+                android:text="Gemini 3.5 Flash-Lite"
                 android:textColor="@color/ink_soft"
                 android:textSize="13sp" />
         </LinearLayout>
@@ -170,7 +170,7 @@
                 android:layout_weight="1"
                 android:background="@drawable/live_input_bg"
                 android:fontFamily="@font/alibaba_puhuiti"
-                android:hint="其他 Live 模型 ID"
+                android:hint="其他 Gemini 文本模型 ID"
                 android:imeOptions="actionDone"
                 android:importantForAutofill="no"
                 android:inputType="text"
@@ -206,7 +206,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="6dp"
             android:fontFamily="@font/alibaba_puhuiti"
-            android:text="切换模型会重连 Gemini Live 会话；模型来自 设置 → Live Provider"
+            android:text="切换模型下一轮请求生效；模型来自 设置 → Live Provider"
             android:textColor="@color/muted"
             android:textSize="11sp" />
     </LinearLayout>
@@ -319,22 +319,6 @@
                 android:textColor="@color/cream"
                 android:textSize="13sp" />
 
-            <TextView
-                android:id="@+id/live_chip_tts"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="7dp"
-                android:background="@drawable/live_chip_bg"
-                android:clickable="true"
-                android:fontFamily="@font/alibaba_puhuiti"
-                android:paddingStart="15dp"
-                android:paddingTop="9dp"
-                android:paddingEnd="15dp"
-                android:paddingBottom="9dp"
-                android:singleLine="true"
-                android:text="语音播放 ON"
-                android:textColor="@color/ink_soft"
-                android:textSize="13sp" />
         </LinearLayout>
     </HorizontalScrollView>
 

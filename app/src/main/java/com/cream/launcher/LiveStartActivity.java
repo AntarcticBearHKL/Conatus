@@ -168,7 +168,7 @@ public final class LiveStartActivity extends Activity {
 
         AlertDialog.Builder builder = new AlertDialog.Builder(this)
                 .setTitle(continueToLive ? "连接 Live Provider" : "Live Provider Key")
-                .setMessage("悬浮窗 Live 使用 设置 → Live Provider 的 Gemini Live 实时音视频双工模型。粘贴 Google AI Studio API Key，仅保存在本机。")
+                .setMessage("悬浮窗 Live 使用 设置 → Live Provider 的 Gemini 文本/视觉模型（默认 Gemini Helium）处理语音和屏幕输入。粘贴 Google AI Studio API Key，仅保存在本机。")
                 .setView(box)
                 .setPositiveButton(continueToLive ? "保存并启动" : "保存", (dialog, which) -> {
                     String key = input.getText() == null ? "" : input.getText().toString().trim();

@@ -31,7 +31,7 @@ Nothing Phone (4b) 上的 Agent-native 桌面。
     - 抽屉顶部为 30dp 圆角，上方的浅灰阴影随圆角轮廓贴合；mic 不投射阴影
     - 抽屉内容为聊天列表（原 history 页的会话记录）：每行只有标题 + 最多两行内容预览，没有编号圆圈、时间、状态标签或删除线；点击一行打开对应对话
     - 抽屉标题行右侧有四个右对齐图标按钮：proactive（主动偏好设置）、ragmem（RAG 记忆）、设置（内含「LLM Provider」「AR Provider」「Live Provider」三个独立配置入口）、archive（报告 / 通知归档页）
-    - **Provider 设置**：整套实现与 UI 原样移植自哔哔姬手机端（`ProviderSettingsActivity` + 本地 `ProviderServer` + `ProviderStore` + `ProviderEngine` + `ProviderClient`，WebView 加载 `assets/provider/index.html` 与 `catalog-data.js`）。支持提供商卡片、模型开关/刷新、添加提供商、连接测试、Debug 直连对话与模型发现；状态通过 `/api/state` 持久化到 `bibiagent_provider_v1` 偏好设置。三套配置分开存储：**LLM Provider**（`state_json`，普通对话 / 工具 / 视觉 / 推理；例如 OpenCode Go 的 DeepSeek V4.1 Flash，首次打开时把原有 `agent_api_key` 作为 legacy AI 导入）与 **AR Provider**（`ar_state_json`，用于首页语音转写，例如 OpenCode Go 的 MiMo-V2.6-Flash，独立配置、不继承旧 key）以及 **Live Provider**（`live_state_json`，专供悬浮窗实时音视频双工，例如 Google AI Studio 的 Gemini Live 1 / Gemini Live Duplex 1，界面标题为 Live Provider（Gemini Live 音视频双工））
+    - **Provider 设置**：整套实现与 UI 原样移植自哔哔姬手机端（`ProviderSettingsActivity` + 本地 `ProviderServer` + `ProviderStore` + `ProviderEngine` + `ProviderClient`，WebView 加载 `assets/provider/index.html` 与 `catalog-data.js`）。支持提供商卡片、模型开关/刷新、添加提供商、连接测试、Debug 直连对话与模型发现；状态通过 `/api/state` 持久化到 `bibiagent_provider_v1` 偏好设置。三套配置分开存储：**LLM Provider**（`state_json`，普通对话 / 工具 / 视觉 / 推理；例如 OpenCode Go 的 DeepSeek V4.1 Flash，首次打开时把原有 `agent_api_key` 作为 legacy AI 导入）与 **AR Provider**（`ar_state_json`，用于首页语音转写，例如 OpenCode Go 的 MiMo-V2.6-Flash，独立配置、不继承旧 key）以及 **Live Provider**（`live_state_json`，专供悬浮窗 Live 的 Gemini 文本/语音/屏幕理解模型，默认 Google AI Studio 的 Gemini Helium，界面标题为 Live Provider（本地 VAD · Gemini 文本/工具））
     - **AR Provider 音频测试**：AR Provider 的界面与 LLM Provider 相同（标题显示 AR Provider（语音识别 · 需支持音频输入）），但所有连接测试都会额外执行「音频输入」步骤：向当前模型发送 1 秒 16kHz WAV 的 `input_audio`，能正常接受则通过；模型不支持音频（如 HKL 的 deepseek）时该步骤失败并提示「音频输入测试失败 / 当前模型不支持音频输入」，添加提供商时不能通过测试保存
     - **全局模型调用**：Agent 对话（`AgentRun` / `AgentChatController`）、通知分析（`NotificationAnalyzer`）、照片分析（`PhotoAnalyzer`）、主动层规划（`ProactiveEngine`）读取 `ProviderStore` 的 LLM Provider 启用项；首页语音 mic（`VoiceInput`）读取 AR Provider 启用项，均经 `ProviderClient` 调用，不再使用写死的 OpenCode Go endpoint / `agent_api_key` / `mimo-v2.6-flash`。未配置可用 AR Provider 时点击 mic 只提示「未配置 AR Provider，请先在 设置 → AR Provider 中配置」，不录音。悬浮窗 Live 通过 `LiveAgentConfig` 只读取 **Live Provider**（`live_state_json`），与普通 LLM / AR 完全隔离
     - 报告 / 回复不再放在抽屉里，只在首页时间流中查看
@@ -40,30 +40,27 @@ Nothing Phone (4b) 上的 Agent-native 桌面。
 
 ## 实时接管（PRISM DIVE Live）
 
-默认配置：**直接操控（Drive）+ 陪伴注释（Annotations ON）+ 主动陪伴（Proactive ON）+ 语音播放 ON**。实时模型来自独立的 **Live Provider**（`live_state_json`），与普通 LLM / AR Provider 完全隔离；默认 Google AI Studio 的 **Gemini Live 1 (`gemini-live-1`)**，HUD 模型菜单可切换 **Gemini Live Duplex 1 (`gemini-live-duplex-1`)** 或输入其他 `gemini-live*` 模型 ID（切换后立即重建 Live 会话）。`prism_live_agent` 的 `model` 保存 HUD 选择，`speaker` 保存语音播放开关。
+默认配置：**直接操控（Drive）+ 陪伴注释（Annotations ON）+ 主动陪伴（Proactive ON）**。实时模型来自独立的 **Live Provider**（`live_state_json`），与普通 LLM / AR Provider 完全隔离；默认 Google AI Studio 的 **`gemini-helium`**，HUD 模型菜单可切换 **`gemini-3.5-flash-lite`** 或输入其他 Gemini 文本模型 ID（切换后下一轮请求生效）。`prism_live_agent` 的 `model` 保存 HUD 选择。
 
-- **整体架构（Gemini Live 音视频双工）**：旧版逐轮截图 + HTTP 视觉模型 + 系统 SpeechRecognizer + 本地 TTS 的回合制链路已整体删除。新链路是一条常驻的 Google **Live Interactions WebSocket**（`wss://generativelanguage.googleapis.com/v1beta/interactions/live`，`x-goog-api-key`）：
-  - 上行音频：`LiveAudioEngine` 用 `AudioRecord`（16 kHz / 16-bit mono PCM，`VOICE_COMMUNICATION` 音源 + 系统 AEC/降噪）每 100 ms 产生一个 3200 字节块，以 `input.audio.append` 持续推送；静音或暂停时发送全零 PCM 维持 Duplex 1 要求的连续流。
-  - 上行视频：`LiveScreenSource` 无障碍截图（短边 540px / 最长边 1280px，JPEG ≤ 88KB，无 MediaProjection 弹窗/提示音）约 1 FPS 通过 `input.video.append` 推送。
-  - 下行音频：服务端 `output.audio.append` 的 24 kHz PCM 立即进入 `LiveAudioEngine` 的浅缓冲播放队列（Duplex 1 250ms / Live 1 500ms，超限丢最旧块保持低延迟），`AudioTrack` 实时播放；`output.interrupted` 或本地「打断」立即清空缓冲，支持自然 barge-in。
-  - 下行文本/事件：`output.transcript.*`（final 增量）实时更新 HUD 字幕与聊天镜像；`interaction.status_update` 驱动状态；`interaction.requires_reconnection` 自动用 `interaction.connect` 重连同一 interaction id；意外断线自动重建会话（最多 2 次）。`gemini-live-duplex-1` 不允许中途文字输入，HUD 文本框仅对 `gemini-live-1` 可用并发送 `input` 事件。
-- **工具化屏幕控制（替代旧文字流 DSL）**：模型自然说话，同时异步调用两个 function tools：
+- **整体架构（本地 VAD + Gemini 文本/工具）**：旧版 Gemini Live 持续音视频双工链路已替换，不再向云端持续推流，也不再产生任何音频输出费用：
+  - **本地 VAD 语音输入**：`LiveVadRecorder` 用 `AudioRecord`（16 kHz / 16-bit mono，`VOICE_RECOGNITION` 音源）持续本地监听，300ms 预录 + 2 帧 (40ms) 起说判定 + 500ms 静音判句 + 15s 上限；只在说完一句后输出一个 WAV 片段，静音期间不发送音频；无语音识别（STT）层，音频直接交给 Gemini 理解。
+  - **按需屏幕画面**：`LiveScreenSource` 每约 1s 在本地缓存一张无障碍截图（540px 短边 / 最长边 1280px / JPEG ≤ 88KB，仅在内存，无 MediaProjection 弹窗/提示音）；**只有在真正发起一次模型请求时才附带当前 1 张截图**，不再持续 1 FPS 上传。
+  - **Gemini 文本流**：`LiveTextClient` 调用 `POST /v1beta/models/gemini-helium:streamGenerateContent?alt=sse`（`x-goog-api-key`），发送系统指令、多轮 contents（用户音频 WAV / 文字 + 屏幕 JPEG、模型原始 parts、functionResponse）与 `functionDeclarations`（`act` / `get_screen`）；默认 `thinkingConfig.thinkingLevel = minimal`（思考 ON 时为 `low`），输出只有文字与 functionCall，无音频输出。
+  - **可中断但不自动取消的追加队列（steering）**：新语音或文字到达时进入 `pendingInputs`，不会取消正在进行的 HTTP 请求或正在执行的工具；当前模型文字完成后若带 functionCall，先真实执行所有工具并写回 functionResponse；下一次请求自动把队列中的新语音/文字 + 最新屏幕画面接在工具结果之后一起发送，模型会同时看到真实工具结果和新指令。只有用户点 HUD「取消当前」才取消当前 HTTP 并清空队列；未完成的模型输出不会写入历史，不会出现“以为做了但没做”。
+- **模型历史与工具协议**：
+  - 保留 Gemini 返回的原始 model parts（含 `thoughtSignature` 与 `functionCall`），确保多轮 function calling 校验通过；工具执行后发送对应的 `functionResponse`（带 `id`），历史按最多 26 条裁剪并保证首条是普通用户内容，不破坏调用/响应配对。
   - `get_screen`：读取当前前台应用、屏幕尺寸与最新无障碍树（eid 形如 `e12*|Button|设置|[x,y]`，0–1000 坐标，`*` 可点、`~` 可输入、`%` 可滚动）。
   - `act`：单行命令（沿用 `LiveDsl` 解析）：控制 `tap/longpress/type/enter/scroll/swipe/back/home/recents/notifications/open/wait`；标注 `circle/highlight/arrow/line/label/tapmark/clear`；模式 `mode drive|guide`。
-  - `act` / `get_screen` 的 JSON 结果都会带刷新后的屏幕树；模型用旧 eid 操作而界面已变时返回 `stale_screen` + 最新树让它立即重试。工具调用在独立 `prism-live-tools` 线程按顺序执行，完成后发送 `function_result`；音频对话与工具执行并行，不产生回合空档。
-  - 讲解模式（guide）与敏感界面（银行/支付/密码）在本地拒绝控制命令，只允许语音和标注；不可逆动作（发送/付款/删除/卸载/发布/授权等）由 `LiveSafety` 本地弹出 HUD 确认条（25 秒超时），确认后才执行；人类触摸屏幕会取消待确认/等待中的工具动作。
-- **启动流程**：点悬浮球 → `LiveStartActivity`（缺 Key 时弹出 Live Provider Key 对话框并写回 Live Provider 默认 Google/Gemini Live 状态；正常启动为透明无内容 Activity）→ 仅缺麦克风权限时才询问 → `LiveSessionService`（`specialUse|microphone` 前台服务 + 屏幕常亮）→ `LiveAgentSession` 启动 `LiveAudioEngine`、无障碍截图流、`LiveDuplexClient`（`interaction.create`，`store:false`，`system_instruction` + tools；默认 Live 1：`thinking_level=minimal`，Duplex 1：`low`）→ 建立后 `gemini-live-1` 发送开场文字触发中文问候，Duplex 1 由 system instruction 指示开场问候 → 悬浮球变成实时胶囊 HUD。`LiveAgentConfig` 仍支持 HUD 自定义模型 ID，切换模型/思考/主动陪伴会重建 Live 会话，切换语音播放/麦克风静音/注释/操控模式即时生效。
-- **HUD 面板**：状态点 + 状态标签（连接中 / 正在看屏 · 在听 / 正在回应 / 正在操作 / 等你确认 / 已暂停 / 连接异常）+ 模型与链路状态（`全双工 · 音视频` / `Live · 音视频` / 重连中）+ 当前界面 / 画面年龄 / 节点数；chips：操控/讲解、思考 ON/OFF、注释 ON/OFF、主动陪伴 ON/OFF、语音播放 ON/OFF；实时用户字幕、棱跃字幕（来自 output transcription）、当前动作结果；风险审批条；文本输入（Live 1）、语音开关、打断、填写 Key、结束实时。胶囊/面板尺寸、放大动画、无点击音效与面板高度上限保持不变。
-- **屏幕流**：`LiveScreenSource` 使用无障碍 `takeScreenshotOfWindow()` / `takeScreenshot()` 约 1 FPS 抓帧（`frameTicker` 每秒触发、`onScreenFrame` 按 ≥980ms 节流上传）；帧缩到 540px 短边、最长边 1280px、JPEG 质量 72（超 88KB 自动降质/缩小），仅在内存持有；HUD/标注不进入模型画面，坐标仍按 0–1000 归一化；回到自身 UI 或锁屏时暂停截图并发送零 PCM，恢复后立即继续。
-- **标注层（`LiveAnnotationOverlay`）**：控件树绑定 + 跟随滚动/拖动/消失的逻辑保留；模型通过 `act` 的 circle/highlight/arrow/line/label/tapmark/clear 调用，起点仍是屏幕归一化坐标并绑定到当前目标窗口无障碍节点。
-- **HUD 刷新与面板滚动**：`LiveHudOverlay.notifySessionChanged()` 以 70ms 合并刷新状态和按钮，前台通知状态更新以 600ms 节流；放大后的面板外层为 `ScrollView` 并按屏幕高度 64% 动态限制最大高度。
-- **语音/音频细节**：`LiveAudioEngine` 的输入/输出线程使用 `THREAD_PRIORITY_AUDIO`；AEC/NoiseSuppressor 可用时启用；HUD 关闭「语音播放」只停本地播放（仍保持音频上行/会话不断）；麦克风静音时改为发送零 PCM 保持 Duplex 1 会话不超时；`output.interrupted`（Live 1）与本地「打断」都会清空播放缓冲。
-- **屏幕常亮**：实时接管整个会话期间不让屏幕自动息屏——`LiveSessionService` 持有 `SCREEN_BRIGHT_WAKE_LOCK`（`PrismDive:live-screen`），同时 HUD 胶囊/面板窗口带 `FLAG_KEEP_SCREEN_ON`；结束实时、切换失败或服务销毁时立即释放。手动按电源键锁屏会暂停实时会话并释放常亮。
-- **人类优先**：HUD 胶囊常驻 STOP、通知栏「停止」动作、面板「打断」立即清空播放缓冲；无障碍 `TYPE_TOUCH_INTERACTION_START` 检测到用户直接接管时取消待确认审批并使等待中的工具动作失效。
-- **安全门（`LiveSafety`）**：本地确定性拦截，不依赖模型自觉。发送消息、付款、转账、删除、卸载、发布、授权、退出登录、重置等不可逆动作（含「确定/OK」类通用按钮 + 风险上下文、回车提交风险）自动弹出 HUD 确认条并等待 25 秒（超时自动取消）。`MODE_GUIDE` 与敏感包（银行、支付钱包、密码管理器、验证器、交易所等）强制只讲解不操作；`act` 返回 `guide_mode` / `sensitive` / `blocked`，模型无法绕过。
-- **状态与镜像**：用户/模型 final transcripts 分别写入 `AgentRun` live mirror 与最近记录，结束实时后保留 `【实时】…` 对话记录；屏幕 JPEG、音频 PCM、无障碍树只在内存和当前 Live 会话中使用，不落盘。
-- **隐私与权限**：仍只需无障碍服务、麦克风权限（可选，拒绝则发送静音音频流，仍可听语音或用 Live 1 文字输入）、悬浮窗/前台服务；无 MediaProjection 系统录屏确认。
-- **设置**：`prism_live_agent` 持久化 `model`、`mode`、`annotations`、`proactive`、`speaker`、`thinking`、`hud_x`、`hud_y`；Live Provider 在 `bibiagent_provider_v1/live_state_json` 持久化（默认 Google · Gemini Live 1）。
+  - `act` 的结果附带刷新后的屏幕树；用旧 eid 而界面已变时返回 `stale_screen` + 最新树让模型立即重试。工具调用在独立 `prism-live-tools` 线程按顺序执行。
+  - 讲解模式（guide）与敏感界面（银行/支付/密码）在本地拒绝控制命令，只允许文字和标注；不可逆动作（发送/付款/删除/卸载/发布/授权等）由 `LiveSafety` 本地弹出 HUD 确认条（25 秒超时），确认后才执行；人类触摸屏幕会取消待确认审批并使等待中的工具动作失效。
+- **启动流程**：点悬浮球 → `LiveStartActivity`（缺 Key 时弹出 Live Provider Key 对话框并写回 Live Provider 默认 Google/Gemini Helium 状态；正常启动为透明无内容 Activity）→ 仅缺麦克风权限时才询问（拒绝则只保留文字输入与屏幕操作）→ `LiveSessionService`（`specialUse|microphone` 前台服务 + 屏幕常亮）→ `LiveAgentSession` 启动本地 VAD、本地截图节拍、`LiveTextClient`，不发送开场问候请求 → 悬浮球变成实时胶囊 HUD。缺配置或模型不合法时 HUD 直接显示配置错误；切换模型/Key 下一轮生效（若请求进行中会用新配置重试当前历史）。
+- **HUD 面板**：状态点 + 状态标签（正在听你说 / 正在思考 / 正在操作 / 等你确认 / 已暂停 / 待配置 / 连接异常）+ 模型与链路状态（`本地 VAD · 待命` / `请求中` / `上轮 x.xs`）+ 当前界面 / 画面年龄 / 节点数；chips：操控/讲解、思考 ON/OFF、注释 ON/OFF、主动陪伴 ON/OFF；用户输入（语音显示时长 / 文字内容）、棱跃文字回复、语音收音状态、当前动作结果；风险审批条；文本输入 + 发送；语音开关、取消当前、填写 Key、结束实时。胶囊/面板尺寸、放大动画、无点击音效与面板高度上限保持不变。
+- **屏幕常亮**：实时接管整个会话期间不让屏幕自动息屏——`LiveSessionService` 持有 `SCREEN_BRIGHT_WAKE_LOCK`（`PrismDive:live-screen`），同时 HUD 胶囊/面板窗口带 `FLAG_KEEP_SCREEN_ON`；结束实时、切换失败或服务销毁时立即释放。手动按电源键锁屏会暂停本地 VAD 与截图并释放常亮。
+- **人类优先**：HUD 胶囊常驻 STOP、通知栏「停止」动作、面板「取消当前」取消当前生成并清空队列；无障碍 `TYPE_TOUCH_INTERACTION_START` 检测到用户直接接管时取消待确认审批并使等待中的工具动作失效。
+- **安全门（`LiveSafety`）**：本地确定性拦截，不依赖模型自觉。发送消息、付款、转账、删除、卸载、发布、授权、退出登录、重置等不可逆动作（含「确定/OK」类通用按钮 + 风险上下文、回车提交风险）自动弹出 HUD 确认条并等待 25 秒（超时自动取消）。`MODE_GUIDE` 与敏感包（银行、支付钱包、密码管理器、验证器、交易所等）强制只讲解不操作；`act` 返回 `guide_mode` / `sensitive` / `canceled`，模型无法绕过。
+- **状态与镜像**：模型文字回复写入 `AgentRun` live mirror，语音输入以时长形式记录（`（语音输入 x.x 秒）`），文字输入原样记录；结束实时后保留 `【实时】…` 对话记录；屏幕 JPEG、音频 WAV、无障碍树只在内存和当前请求中使用，不落盘。
+- **隐私与权限**：需要无障碍服务、麦克风权限（可选，拒绝则只可文字输入）、悬浮窗/前台服务；无 MediaProjection 系统录屏确认，无云端持续音频/视频流。
+- **设置**：`prism_live_agent` 持久化 `model`、`mode`、`annotations`、`proactive`、`thinking`、`hud_x`、`hud_y`；Live Provider 在 `bibiagent_provider_v1/live_state_json` 持久化（默认 Google · Gemini Helium，预置 Gemini 3.5 Flash-Lite）。
 - **条目详情弹窗**：`AgendaDetailSheet`，点击通知 / 报告 / 日程 / 其他 Agent surface 从底部弹出
   - 普通条目显示类型、日期时间、标题、完整内容；通知底部按钮为「知道了」；日程没有操作按钮
   - 报告 / 回复用 `MarkdownRenderer` 渲染 Markdown 正文，底部按钮为「归档」；归档后弹窗关闭并从首页移除
@@ -89,7 +86,7 @@ Nothing Phone (4b) 上的 Agent-native 桌面。
 - `ProviderSettingsActivity` / `ProviderServer` / `ProviderStore` / `ProviderEngine` / `ProviderClient` + `assets/provider/*`：从哔哔姬手机端原样移植的 Provider 实现与 UI（本地回环 HTTP 服务 + WebView 设置页 + 多协议模型客户端）
 - `AgentRuntime` / `AgentRun` / `AgentChatController` / `AgentBackgroundService`：后台 Agent 运行与对话页
 - `AgentLauncherOverlay` / `AgentOverlayActivity`：全局悬浮球（点击进入实时接管，长按打开快捷对话）与非全屏浮动对话层（独立透明 Activity，圆角卡片尺寸按窗口可见区域计算，键盘弹出时自动上移并收窄）
-- **实时接管栈**：`LiveStartActivity`（无感启动 / Key / 麦克风入口）、`LiveSessionService`（`specialUse|microphone` 前台服务，兼容 `mediaProjection`）、`LiveAgentSession`（Live 双工会话编排、工具调用、审批、字幕与镜像）、`LiveDuplexClient`（Gemini Live Interactions WebSocket：`interaction.create/connect`、音频/视频上行、音频/字幕/function_call 下行、自动重连）、`LiveAudioEngine`（16 kHz PCM 采集 + 24 kHz 浅缓冲播放 + AEC/静音 keepalive）、`LiveScreenSource`（无障碍 1 FPS JPEG 帧流（默认，无系统弹窗）/ VirtualDisplay 兼容路径 + 代数栅栏）、`LiveDsl`（`act` 工具命令解析）、`LiveSafety`（本地风险门与敏感包）、`LiveAnnotationOverlay`（透明标注层）、`LiveHudOverlay`（胶囊 + 展开面板）、`LiveAgentConfig`（独立 Live Provider 配置解析、Gemini Live 模型预设/自定义 ID）
+- **实时接管栈**：`LiveStartActivity`（无感启动 / Key / 麦克风入口）、`LiveSessionService`（`specialUse|microphone` 前台服务，兼容 `mediaProjection`）、`LiveAgentSession`（Live 会话编排、追加输入队列、工具调用、审批、镜像）、`LiveVadRecorder`（本地 16 kHz PCM VAD：预录/起说/静音判句/WAV 输出）、`LiveTextClient`（Gemini `:streamGenerateContent` SSE 流式文本 + functionCall，保留 thoughtSignature 多轮历史）、`LiveScreenSource`（无障碍 JPEG 帧流本地缓存（默认，无系统弹窗）/ VirtualDisplay 兼容路径 + 代数栅栏）、`LiveDsl`（`act` 工具命令解析）、`LiveSafety`（本地风险门与敏感包）、`LiveAnnotationOverlay`（透明标注层）、`LiveHudOverlay`（胶囊 + 展开面板）、`LiveAgentConfig`（独立 Live Provider 配置解析、Gemini 文本模型预设/自定义 ID）
 - **对话流架构（前后端分离）**：`ConversationDb`（`ai_conversations.db`）是 AI 对话的唯一数据源，包含 `conversations` / `messages` / `events` / `tool_calls` / `surfaces` 表。后端循环（`AgentRun` 主对话、`NotificationAnalyzer` 通知分析等）在后台运行，把元数据、消息、事件、工具调用及结果写入数据库（旧 `agent_runs/*.json` 自动迁移）；前端 `AgentChatController` 只订阅数据库变化并从 `events` / `messages` 表渲染对话消息，不再直接接收引擎事件。所有前端数据（报告 / 回复 / 提问 / 确认 / 表单 / HTML 等 surface）都只能由对话中的工具调用产生，`tool_calls` 记录 `surface_id`、`surfaces` 表保存由该工具调用生成的前端数据；Agent 的普通纯文本不会自动生成首页回复，首页时间流只展示工具调用产出的报告 / 回复与互动
 - **通知分析只读**：`NotificationAnalyzer` 只更新通知报告 / 摘要 / 建议，不再自动创建待办、提醒，也不自动写入长期记忆或偏好；是否处理完全由用户决定
 - `MiniAppStore`、`NotificationCenter`、`NotificationInsights`、`NotificationAnalyzer`、`AgentSurfaceStore`、`ProactiveEngine`：本地数据与后台分析

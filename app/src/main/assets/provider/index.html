@@ -613,7 +613,7 @@ html, body { background: var(--bg-canvas); -webkit-text-size-adjust: 100%; }
     { id: 'openrouter', name: 'OpenRouter', initials: 'OR', color: '#64748b', group: 'popular', protocol: 'openai-chat', baseUrl: 'https://openrouter.ai/api/v1', env: 'OPENROUTER_API_KEY', desc: '聚合 300+ 模型',
       models: [ M('anthropic/claude-sonnet-4.5', 'Claude Sonnet 4.5', '1M', '64k', ['tools', 'vision', 'reasoning'], 3.00, 15.00, { reasoning: '预算控制' }), M('openai/gpt-5.1', 'GPT-5.1', '400k', '128k', ['tools', 'vision', 'reasoning'], 1.25, 10.00, { reasoning: 'none / low / medium / high' }), M('google/gemini-3.5-flash', 'Gemini 3.5 Flash', '1M', '64k', ['tools', 'vision', 'reasoning'], 1.50, 9.00, { reasoning: 'minimal / low / medium / high' }), M('qwen/qwen3.8-max-0902', 'Qwen3.8 Max', '1M', '128k', ['tools', 'vision', 'reasoning'], 2.00, 6.00, { reasoning: 'minimal / low / medium / high / xhigh' }) ] },
     { id: 'google', name: 'Google', initials: 'GO', color: '#4285f4', group: 'popular', protocol: 'google-generative', baseUrl: 'https://generativelanguage.googleapis.com/v1beta', env: 'GEMINI_API_KEY', desc: 'Gemini 系列 · 原生多模态（Google AI Studio）',
-      models: [ M('gemini-live-1', 'Gemini Live 1', '131k', '65k', ['tools', 'vision', 'audio', 'reasoning'], 3.00, 12.00, { reasoning: 'minimal / low / medium / high' }), M('gemini-live-duplex-1', 'Gemini Live Duplex 1', '', '', ['tools', 'vision', 'audio', 'reasoning'], 0, 0, { reasoning: 'low / medium / high', priceUnknown: true }), M('gemini-4-hydrogen', 'Gemini 4 Hydrogen', '1M', '64k', ['tools', 'vision', 'reasoning'], 1.50, 7.50, { reasoning: 'low / medium / high / xhigh' }), M('gemini-4-neon', 'Gemini 4 Neon', '1M', '64k', ['tools', 'vision', 'reasoning'], 3.00, 15.00, { reasoning: 'low / medium / high / xhigh' }), M('gemini-4-carbon', 'Gemini 4 Carbon', '1M', '64k', ['tools', 'vision', 'reasoning'], 4.00, 20.00, { reasoning: 'low / medium / high / xhigh' }), M('gemini-3.5-flash', 'Gemini 3.5 Flash', '1M', '64k', ['tools', 'vision', 'reasoning'], 1.50, 9.00, { reasoning: 'minimal / low / medium / high' }) ] },
+      models: [ M('gemini-helium', 'Gemini Helium', '1M', '64k', ['tools', 'vision', 'audio', 'reasoning'], 1.50, 7.50, { reasoning: 'minimal / low / medium / high / xhigh' }), M('gemini-3.5-flash-lite', 'Gemini 3.5 Flash-Lite', '1M', '64k', ['tools', 'vision', 'audio', 'reasoning'], 0.30, 2.50, { reasoning: 'minimal / low / medium / high' }), M('gemini-3.8-flash', 'Gemini 3.8 Flash', '1M', '64k', ['tools', 'vision', 'audio', 'reasoning'], 0.75, 3.75, { reasoning: 'low / medium / high' }), M('gemini-4-neon', 'Gemini 4 Neon', '1M', '64k', ['tools', 'vision', 'audio', 'reasoning'], 3.00, 15.00, { reasoning: 'low / medium / high / xhigh' }), M('gemini-4-carbon', 'Gemini 4 Carbon', '1M', '64k', ['tools', 'vision', 'audio', 'reasoning'], 4.00, 20.00, { reasoning: 'low / medium / high / xhigh' }) ] },
     { id: 'moonshotai', name: 'Moonshot AI', initials: 'MS', color: '#5a54e8', group: 'china', protocol: 'openai-chat', baseUrl: 'https://api.moonshot.ai/v1', env: 'MOONSHOT_API_KEY', desc: 'Kimi 系列',
       models: [ M('kimi-k2.6', 'Kimi K2.6', '256k', '256k', ['tools', 'vision', 'reasoning'], 0.95, 4.00, { reasoning: '可开关' }), M('kimi-k3', 'Kimi K3', '1M', '1M', ['tools', 'vision', 'reasoning'], 3.00, 15.00, { reasoning: 'low / high / max' }) ] },
     { id: 'zai', name: 'Z.AI', initials: 'ZA', color: '#3859ff', group: 'china', protocol: 'openai-chat', baseUrl: 'https://api.z.ai/api/paas/v4', env: 'ZAI_API_KEY', desc: 'GLM 系列 · 智谱',
@@ -1717,7 +1717,7 @@ html, body { background: var(--bg-canvas); -webkit-text-size-adjust: 100%; }
   const __isArMode = __appMode === 'ar';
   const __isLiveMode = __appMode === 'live';
   const __modeTitle = __isLiveMode ? 'Live Provider' : (__isArMode ? 'AR Provider' : 'LLM Provider');
-  const __modeSubtitle = __isLiveMode ? '（Gemini Live 音视频双工）' : (__isArMode ? '（语音识别 · 需支持音频输入）' : '（模型提供商）');
+  const __modeSubtitle = __isLiveMode ? '（本地 VAD · Gemini 文本/工具）' : (__isArMode ? '（语音识别 · 需支持音频输入）' : '（模型提供商）');
   const state = {
     theme: 'light',
     device: 'desktop',
@@ -1732,9 +1732,12 @@ html, body { background: var(--bg-canvas); -webkit-text-size-adjust: 100%; }
         const p = makeProvider(ps.id, ps.id, ps.name, {
           status: 'needs_key', keyMasked: '', keySource: 'none', latency: null, lastTest: '尚未测试'
         });
-        p.desc = 'Gemini Live 实时音视频双工（Google AI Studio）';
-        const liveModels = p.models.filter((m) => /^gemini-live/.test(m.id));
-        if (liveModels.length) p.models = liveModels;
+        p.desc = 'Gemini 多模态文本/语音/屏幕理解（Google AI Studio）';
+        const preferred = ['gemini-helium', 'gemini-3.5-flash-lite', 'gemini-3.8-flash'];
+        const order = new Map(preferred.map((id, i) => [id, i]));
+        const textModels = p.models.filter((m) => order.has(m.id))
+          .sort((a, b) => order.get(a.id) - order.get(b.id));
+        if (textModels.length) p.models = textModels;
         p.models.forEach((m, i) => { m.enabled = i === 0; });
         if (p.models[0]) p._activeModelId = p.models[0].id;
         return [p];

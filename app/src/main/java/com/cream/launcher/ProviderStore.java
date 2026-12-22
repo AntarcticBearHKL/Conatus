@@ -480,14 +480,12 @@ final class ProviderStore {
     private static JSONObject defaultLiveState(String key) throws Exception {
         final String base = "https://generativelanguage.googleapis.com/v1beta";
         JSONArray models = new JSONArray();
-        models.put(geminiModel("gemini-live-1", "Gemini Live 1", "131k", "65k",
-            new String[]{"tools", "vision", "audio", "reasoning"}, 3.00, 12.00, 0.0375,
-            "minimal / low / medium / high", true, base));
-        JSONObject duplex = geminiModel("gemini-live-duplex-1", "Gemini Live Duplex 1", "", "",
-            new String[]{"tools", "vision", "audio", "reasoning"}, 0d, 0d, -1d,
-            "low / medium / high", false, base);
-        duplex.put("priceUnknown", true);
-        models.put(duplex);
+        models.put(geminiModel("gemini-helium", "Gemini Helium", "1M", "64k",
+            new String[]{"tools", "vision", "audio", "reasoning"}, 1.50, 7.50, 0.075,
+            "minimal / low / medium / high / xhigh", true, base));
+        models.put(geminiModel("gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite", "1M", "64k",
+            new String[]{"tools", "vision", "audio", "reasoning"}, 0.30, 2.50, 0.03,
+            "minimal / low / medium / high", false, base));
 
         String value = key == null ? "" : key.trim();
         JSONObject provider = new JSONObject();
@@ -497,7 +495,7 @@ final class ProviderStore {
         provider.put("custom", false);
         provider.put("name", "Google");
         provider.put("initials", "GO");
-        provider.put("desc", "Gemini Live 实时音视频双工（Google AI Studio）");
+        provider.put("desc", "Gemini 多模态文本/语音/屏幕理解（Google AI Studio）");
         provider.put("protocol", "google-generative");
         provider.put("protocols", new JSONArray().put("google-generative"));
         provider.put("baseUrl", base);
@@ -530,7 +528,7 @@ final class ProviderStore {
         provider.put("reasoningEffort", "");
         provider.put("timeout", 300);
         provider.put("retries", 3);
-        provider.put("_activeModelId", "gemini-live-1");
+        provider.put("_activeModelId", "gemini-helium");
 
         JSONObject state = new JSONObject();
         state.put("v", 1);

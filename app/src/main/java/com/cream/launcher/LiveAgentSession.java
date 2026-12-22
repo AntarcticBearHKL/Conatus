@@ -7,6 +7,7 @@ import android.graphics.Rect;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.util.Base64;
 import android.util.Log;
 
 import androidx.annotation.Nullable;
@@ -15,28 +16,27 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Deque;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Central real-time agent for PRISM DIVE.
+ * Central real-time agent for PRISM DIVE Live (text-only Gemini architecture).
  *
- * <p>Architecture (Gemini Live AV duplex):
- * microphone 16 kHz PCM + 1 FPS screen JPEG frames are streamed continuously
- * over a single persistent {@link LiveDuplexClient} WebSocket session; the
- * model's 24 kHz PCM audio is played immediately by {@link LiveAudioEngine}
- * with shallow buffering and barge-in flush. The model talks naturally and
- * drives the phone through two asynchronous function tools: {@code act}
- * (screen control / annotations via the compact DSL) and {@code get_screen}
- * (fresh accessibility tree with element ids). There are no turn-based
- * screenshot prompts, no local speech recognizer and no HTTP chat requests.</p>
+ * <p>Audio never streams continuously to the cloud. {@link LiveVadRecorder}
+ * listens locally, emits one WAV clip per spoken utterance; screen frames stay
+ * local until a request needs one. Each request sends the utterance/text plus
+ * one current screen frame to a Gemini text model (default
+ * {@code gemini-helium}) via {@link LiveTextClient}; the model returns plain
+ * text and function calls ({@code act}, {@code get_screen}) — no audio output.
+ * New user utterances arriving while a request or tool is running are queued
+ * and merged into the next model request together with the real tool result,
+ * so in-flight actions are never canceled or falsely remembered.</p>
  */
 final class LiveAgentSession {
     private static final String TAG = "PrismLiveSession";
@@ -51,10 +51,11 @@ final class LiveAgentSession {
     static final int UI_ERROR = 7;
 
     private static final long APPROVAL_TIMEOUT_SECONDS = 25L;
-    private static final long FRAME_SEND_INTERVAL_MS = 980L;
     private static final long FRAME_TICK_MS = 1000L;
+    private static final long FRESH_FRAME_WAIT_MS = 150L;
     private static final int TOOL_OUTLINE_MAX_CHARS = 5200;
-    private static final int MAX_RECONNECT_ATTEMPTS = 2;
+    private static final int MAX_HISTORY_ENTRIES = 26;
+    private static final int MAX_OUTLINE_GET_SCREEN = 5200;
 
     private static volatile LiveAgentSession current;
 
@@ -119,8 +120,7 @@ final class LiveAgentSession {
     }
 
     static void onHudPanelChanged(boolean expanded) {
-        // The panel is an accessibility overlay; screen streaming continues because
-        // window screenshots exclude accessibility overlays.
+        // No continuous screen upload; panel state does not pause the local frame cache.
     }
 
     static void setOwnUiForeground(boolean own) {
@@ -128,18 +128,44 @@ final class LiveAgentSession {
         if (s != null) s.main.post(() -> s.applyOwnUiForeground(own));
     }
 
+    // ------------------------------------------------------------------ input model
+
+    private static final class UserInput {
+        byte[] wav;
+        long durationMs;
+        String text;
+        long createdAt;
+    }
+
+    private static final class ToolTask {
+        String name;
+        JSONObject args;
+        int epoch;
+    }
+
+    private static final class ToolBatchTask {
+        JSONArray calls;
+        int epoch;
+    }
+
+    private static final class ApprovalDecision {
+        boolean allowed;
+        boolean timeout;
+    }
+
     // ------------------------------------------------------------------ fields
 
     private final Context app;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Deque<String> history = new ArrayDeque<>();
-    private final Map<String, String> transcriptTexts = new HashMap<>();
+    private final ArrayDeque<UserInput> pendingInputs = new ArrayDeque<>();
+    private final JSONArray modelHistory = new JSONArray();
 
     private volatile boolean active;
     private volatile LiveAgentConfig.Config config = new LiveAgentConfig.Config();
     private LiveScreenSource screen;
-    private volatile LiveDuplexClient duplex;
-    private volatile LiveAudioEngine audio;
+    private LiveTextClient modelClient;
+    private LiveVadRecorder recorder;
     private ExecutorService actionExecutor;
     private AgentRun mirror;
     private String taskId = "";
@@ -148,25 +174,22 @@ final class LiveAgentSession {
     private volatile int mode = LiveAgentConfig.MODE_DRIVE;
     private volatile boolean annotationsEnabled = true;
     private volatile boolean proactiveEnabled = true;
-    private volatile boolean speakerEnabled = true;
     private volatile boolean thinkingEnabled = false;
     private volatile boolean micMuted = false;
 
     private volatile int uiState = UI_CONNECTING;
-    private volatile String companionText = "我在。直接说话，我会边看屏边帮你。";
+    private volatile String companionText = "我在。直接说话，我会看着屏幕帮你操作。";
     private String userText = "";
     private String partialText = "";
-    private volatile String statusDetail = "";
+    private volatile String statusDetail = "在听你说";
     private volatile String errorText = "";
     private volatile String audioNotice = "";
-    private volatile String latencyState = "连接中";
-    private volatile boolean connected = false;
+    private volatile String latencyState = "本地 VAD · 待命";
 
     private volatile String foregroundPackage = "";
     private volatile String lastContextApp = "";
     private volatile int lastContextNodes = 0;
     private long lastFrameUiNotifyAt = 0L;
-    private long lastFrameSentAt = 0L;
     private volatile String lastPresentedHash = "";
     private volatile String lastTypedEid = "";
     private volatile String lastTypedSnapshotHash = "";
@@ -174,10 +197,16 @@ final class LiveAgentSession {
     private volatile boolean ownUiForeground = false;
     private volatile boolean screenInteractive = true;
 
-    private volatile boolean modelSpeaking = false;
-    private volatile boolean serverBusy = false;
-    private volatile int audioBytesReceived = 0;
-    private volatile int pendingToolCalls = 0;
+    private boolean requestActive;
+    private boolean toolBatchActive;
+    private boolean pendingModelContinuation;
+    private String currentModelText = "";
+    private int consecutiveErrors;
+    private long lastTextNotifyAt;
+    private long lastRequestStartedAt;
+    private long lastRequestLatencyMs = -1L;
+    private long lastTurnUiAt = 0L;
+
     private volatile boolean approvalPending = false;
     private volatile String approvalText = "";
     private volatile boolean approvalDecision = false;
@@ -185,20 +214,12 @@ final class LiveAgentSession {
     private volatile int actionEpoch = 0;
     private volatile long suppressHumanTouchUntil = 0L;
 
-    private boolean reconnectScheduled = false;
-    private int reconnectAttempts = 0;
-    private Runnable reconnectRunnable;
-
     private final Runnable frameTicker = new Runnable() {
         @Override
         public void run() {
             if (!active) return;
             try {
-                LiveDuplexClient c = duplex;
-                if (screen != null && c != null && c.isReady()
-                        && !ownUiForeground && screenInteractive) {
-                    screen.requestCaptureNow(true);
-                }
+                if (screen != null && !isMediaPaused()) screen.requestCaptureNow(true);
             } catch (Throwable error) {
                 Log.w(TAG, "Frame tick failed", error);
             }
@@ -206,203 +227,38 @@ final class LiveAgentSession {
         }
     };
 
-    private final LiveDuplexClient.Callback duplexCallback = new LiveDuplexClient.Callback() {
+    private final LiveVadRecorder.Listener vadListener = new LiveVadRecorder.Listener() {
         @Override
-        public void onReady(boolean resumed) {
-            if (!active) return;
-            connected = true;
-            reconnectAttempts = 0;
-            reconnectScheduled = false;
-            audioNotice = "";
-            errorText = "";
-            Log.i(TAG, "Live ready resumed=" + resumed + " model=" + config.modelId
-                    + " duplex=" + config.isDuplex());
-            latencyState = config.isDuplex() ? "全双工 · 音视频" : "Live · 音视频";
-            if (!resumed) {
-                statusDetail = config.isDuplex()
-                        ? "已连接 · 全双工实时音视频 · 直接说话"
-                        : "已连接 · 实时音视频 · 直接说话或打字";
-                companionText = "我在。直接说你要做什么，我会边看边帮你。";
-                if (mirror != null) mirror.appendLiveCompanion(companionText);
-                LiveDuplexClient c = duplex;
-                if (c != null && !c.isDuplex()) {
-                    c.sendText("（系统）实时会话已建立。请用一句很短的中文向用户打招呼，并说明你能看屏、听语音和帮忙操作；不要调用工具。");
-                }
-            } else {
-                statusDetail = "Live 连接已恢复 · 继续直接说话";
-            }
-            updateMediaPolicy();
-            refreshUiState();
-            if (screen != null) screen.requestCaptureNow(true);
-            notifyState();
+        public void onUtterance(byte[] wav, long durationMs) {
+            final byte[] clip = wav;
+            final long ms = durationMs;
+            main.post(() -> handleVoiceUtterance(clip, ms));
         }
 
         @Override
-        public void onReconnectNeeded() {
-            if (!active) return;
-            connected = false;
-            statusDetail = "Live 服务要求重连，正在恢复会话…";
-            latencyState = "重连中";
-            refreshUiState();
-            notifyHudOnly();
-        }
-
-        @Override
-        public void onStatus(String status) {
-            if (!active) return;
-            if ("in_progress".equals(status) || "requires_action".equals(status)) {
-                serverBusy = true;
-            } else if ("idle".equals(status) || "completed".equals(status)
-                    || "failed".equals(status) || "cancelled".equals(status)) {
-                serverBusy = false;
-                if ("idle".equals(status)) modelSpeaking = false;
-            }
-            refreshUiState();
-            notifyHudOnly();
-        }
-
-        @Override
-        public void onAudioStart(String streamId) {
-            if (!active) return;
-            modelSpeaking = true;
-            refreshUiState();
-            notifyHudOnly();
-        }
-
-        @Override
-        public void onAudioPcm(byte[] pcm) {
-            LiveAudioEngine engine = audio;
-            if (!active || engine == null || pcm == null || pcm.length == 0) return;
-            int before = audioBytesReceived;
-            int now = before + pcm.length;
-            audioBytesReceived = now;
-            if (before == 0 || (before < 48000 && now >= 48000)) {
-                Log.i(TAG, "model audio bytes=" + now + " speaker=" + speakerEnabled);
-            }
-            engine.playPcm(pcm);
-        }
-
-        @Override
-        public void onAudioStop(String streamId) {
-            if (!active) return;
-            modelSpeaking = false;
-            refreshUiState();
-            notifyHudOnly();
-        }
-
-        @Override
-        public void onInterrupted() {
-            if (!active) return;
-            LiveAudioEngine engine = audio;
-            if (engine != null) engine.flushPlayback();
-            modelSpeaking = false;
-            statusDetail = "听到你说话了 · 我在听";
-            refreshUiState();
-            notifyHudOnly();
-        }
-
-        @Override
-        public void onTranscriptStart(String transcriptId, String source) {
-            if (!active) return;
-            transcriptTexts.put(transcriptId, "");
-            if ("user".equals(source)) partialText = "";
-            notifyHudOnly();
-        }
-
-        @Override
-        public void onTranscriptDelta(String transcriptId, String source, String text) {
-            if (!active || transcriptId == null || text == null || text.isEmpty()) return;
-            String previous = transcriptTexts.get(transcriptId);
-            if (previous == null) previous = "";
-            String now = previous + text;
-            transcriptTexts.put(transcriptId, now);
-            if ("user".equals(source)) {
-                partialText = now;
-            } else {
-                companionText = now;
-            }
-            notifyHudOnly();
-        }
-
-        @Override
-        public void onTranscriptStop(String transcriptId, String source) {
-            if (!active) return;
-            String text = transcriptTexts.remove(transcriptId);
-            if (text == null) text = "";
-            text = text.trim();
-            Log.i(TAG, "transcript stop source=" + source + " text=" + clip(text, 140));
-            if ("user".equals(source)) {
-                partialText = "";
-                if (text.isEmpty()) {
+        public void onSpeechState(boolean speaking) {
+            main.post(() -> {
+                if (!active) return;
+                if (speaking) {
+                    statusDetail = "正在听你说…";
+                    partialText = "正在收音…";
+                    if (screen != null) screen.requestCaptureNow(true);
                     notifyHudOnly();
-                    return;
-                }
-                userText = text;
-                remember("用户: " + clip(text, 90));
-                if (mirror != null) {
-                    mirror.appendLiveUser(text);
-                    if (!titleFromUser) {
-                        titleFromUser = true;
-                        mirror.retitle(HistoryLabels.prefix("【实时】",
-                                clip(text.replace('\n', ' '), 28), "实时接管"));
+                } else {
+                    if (partialText != null && partialText.startsWith("正在收音")) partialText = "";
+                    if (!requestActive && !toolBatchActive && uiState == UI_LISTENING) {
+                        statusDetail = "在听你说";
                     }
-                }
-                statusDetail = "听到你了 · 正在回应…";
-            } else {
-                if (text.isEmpty()) {
                     notifyHudOnly();
-                    return;
                 }
-                companionText = text;
-                remember("棱跃: " + clip(text, 90));
-                if (mirror != null) mirror.appendLiveCompanion(text);
-            }
-            notifyState();
-        }
-
-        @Override
-        public void onFunctionCall(String callId, String name, JSONObject arguments) {
-            if (!active || name == null || name.isEmpty()) return;
-            Log.i(TAG, "function_call name=" + name + " args=" + clip(String.valueOf(arguments), 180));
-            pendingToolCalls++;
-            refreshUiState();
-            statusDetail = "act".equals(name) ? "正在执行屏幕操作…" : "正在读取屏幕…";
-            notifyState();
-            ExecutorService executor = actionExecutor;
-            if (executor == null || executor.isShutdown()) {
-                pendingToolCalls = Math.max(0, pendingToolCalls - 1);
-                LiveDuplexClient c = duplex;
-                if (c != null) {
-                    JSONObject err = errorJson("inactive", "实时会话正在结束");
-                    c.sendFunctionResult(callId, name, err, true);
-                }
-                refreshUiState();
-                return;
-            }
-            ToolTask task = new ToolTask();
-            task.callId = callId;
-            task.name = name;
-            task.args = arguments == null ? new JSONObject() : arguments;
-            task.epoch = actionEpoch;
-            try {
-                executor.execute(() -> runToolTask(task));
-            } catch (Throwable error) {
-                pendingToolCalls = Math.max(0, pendingToolCalls - 1);
-                Log.w(TAG, "Unable to schedule tool call", error);
-                refreshUiState();
-            }
+            });
         }
 
         @Override
         public void onError(String message) {
             if (!active) return;
-            scheduleReconnect(message == null ? "Live 连接异常" : message);
-        }
-
-        @Override
-        public void onClosed(String reason) {
-            if (!active) return;
-            scheduleReconnect("Live 连接已断开");
+            audioNotice = message == null ? "" : message;
+            notifyHudOnly();
         }
     };
 
@@ -431,38 +287,35 @@ final class LiveAgentSession {
             t.setDaemon(true);
             return t;
         });
-        audio = new LiveAudioEngine(app, new LiveAudioEngine.Listener() {
-            @Override
-            public void onInputChunk(byte[] pcm16, int length) {
-                LiveDuplexClient c = duplex;
-                if (active && c != null && pcm16 != null) c.sendAudioChunk(pcm16);
-            }
-
-            @Override
-            public void onAudioError(String message) {
-                if (!active) return;
-                audioNotice = message == null ? "" : message;
-                notifyHudOnly();
-            }
-        });
-        audio.setPlaybackEnabled(speakerEnabled);
-        audio.setMaxQueueBytes(config.isDuplex()
-                ? LiveAudioEngine.MAX_QUEUE_BYTES_DUPLEX : LiveAudioEngine.MAX_QUEUE_BYTES_LIVE);
-        audio.start();
+        modelClient = new LiveTextClient();
+        recorder = new LiveVadRecorder(app, vadListener);
+        recorder.start();
 
         behaviorIfLocked();
-        companionText = "我在。直接说你要做什么，我会边看边帮你。";
+        companionText = "我在。直接说话，我会看着屏幕帮你操作。";
         AgentRuntime runtime = AgentRuntime.get(app);
         mirror = runtime.getOrCreateRun(taskId, "");
         mirror.beginLiveMirror("");
         mirror.appendLiveCompanion(companionText);
         LiveAnnotationOverlay.setVisible(false);
         updateMediaPolicy();
-        uiState = UI_CONNECTING;
-        statusDetail = "正在连接 Gemini Live…";
-        latencyState = "连接中";
-        connectDuplex("正在连接 Gemini Live…");
-        main.postDelayed(frameTicker, 500L);
+        if (!config.hasKey() || !config.hasModel() || !config.isGoogle() || !isTextModel(config.modelId)) {
+            errorText = configErrorText();
+            statusDetail = errorText;
+            uiState = UI_ERROR;
+            latencyState = "未配置";
+        } else if (isMediaPaused()) {
+            uiState = UI_PAUSED;
+            statusDetail = "已暂停 · 回到其他应用后继续";
+            latencyState = "本地 VAD · 已暂停";
+        } else {
+            uiState = UI_LISTENING;
+            statusDetail = "在听你说";
+            latencyState = "本地 VAD · 待命";
+        }
+        Log.i(TAG, "Live session begin model=" + config.modelId + " provider=" + config.providerLabel
+                + " thinking=" + thinkingEnabled);
+        main.postDelayed(frameTicker, 260L);
         if (CreamAccessibilityService.get() != null) {
             main.postDelayed(LiveHudOverlay::onSessionStarted, 120L);
         }
@@ -487,182 +340,85 @@ final class LiveAgentSession {
                 == LiveAgentConfig.MODE_GUIDE ? LiveAgentConfig.MODE_GUIDE : LiveAgentConfig.MODE_DRIVE;
         annotationsEnabled = prefs.getBoolean(LiveAgentConfig.PREF_ANNOTATIONS, true);
         proactiveEnabled = prefs.getBoolean(LiveAgentConfig.PREF_PROACTIVE, true);
-        speakerEnabled = prefs.getBoolean(LiveAgentConfig.PREF_SPEAKER, true);
         thinkingEnabled = prefs.getBoolean(LiveAgentConfig.PREF_THINKING, false);
         micMuted = false;
     }
 
-    private void closeDuplex() {
-        LiveDuplexClient c = duplex;
-        duplex = null;
-        connected = false;
-        modelSpeaking = false;
-        serverBusy = false;
-        if (c != null) {
-            try {
-                c.close();
-            } catch (Throwable ignored) {
-            }
-        }
+    private boolean isTextModel(String modelId) {
+        if (modelId == null) return false;
+        String id = modelId.trim().toLowerCase(Locale.ROOT);
+        if (id.isEmpty()) return false;
+        return !(id.contains("live") || id.contains("robotics") || id.contains("transcribe")
+                || id.contains("tts") || id.contains("image") || id.contains("embedding")
+                || id.contains("decision") || id.contains("lyria") || id.contains("omni"));
     }
 
-    private void cancelReconnect() {
-        if (reconnectRunnable != null) {
-            main.removeCallbacks(reconnectRunnable);
-            reconnectRunnable = null;
-        }
-        reconnectScheduled = false;
-    }
-
-    private void scheduleReconnect(String reason) {
-        if (!active) return;
-        closeDuplex();
-        if (reconnectScheduled) return;
-        if (reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
-            errorText = reason == null ? "Live 连接异常" : reason;
-            statusDetail = errorText;
-            latencyState = "连接异常";
-            uiState = UI_ERROR;
-            notifyState();
-            return;
-        }
-        reconnectAttempts++;
-        reconnectScheduled = true;
-        errorText = reason == null ? "Live 连接异常" : reason;
-        statusDetail = errorText + " · 正在重连…";
-        latencyState = "重连中";
-        uiState = UI_CONNECTING;
-        notifyState();
-        reconnectRunnable = () -> {
-            reconnectRunnable = null;
-            reconnectScheduled = false;
-            if (active) connectDuplex("正在重新连接 Gemini Live…");
-        };
-        main.postDelayed(reconnectRunnable, 1400L);
-    }
-
-    private void connectDuplex(String reason) {
-        if (!active) return;
-        cancelReconnect();
-        closeDuplex();
-        config = LiveAgentConfig.resolve(app);
-        errorText = "";
-        audioNotice = "";
-        if (!config.hasKey()) {
-            errorText = keyMissingMessage();
-            statusDetail = "等待配置 Live Provider Key";
-            latencyState = "未配置";
-            uiState = UI_ERROR;
-            notifyState();
-            return;
+    private String configErrorText() {
+        if (config == null || !config.hasKey()) {
+            return "Live Provider 未配置 API Key。请在 设置 → Live Provider 填写 Google AI Studio (Gemini) API Key，或点「填写 Key」。";
         }
         if (!config.hasModel()) {
-            errorText = noModelMessage();
-            statusDetail = "等待选择 Live 模型";
-            latencyState = "未配置";
-            uiState = UI_ERROR;
-            notifyState();
-            return;
+            return "未选择 Live 模型。请点 HUD 的模型名称选择 Gemini Helium / Gemini 3.5 Flash-Lite，或在 设置 → Live Provider 中启用模型。";
         }
         if (!config.isGoogle()) {
-            errorText = "Live 实时音视频双工仅支持 Google Live Provider（Gemini Live API）。请在 设置 → Live Provider 使用 Google。";
-            statusDetail = "Live Provider 配置不支持";
-            latencyState = "未连接";
-            uiState = UI_ERROR;
-            notifyState();
-            return;
+            return "Live 模式仅支持 Google Live Provider（Gemini API）。请在 设置 → Live Provider 使用 Google。";
         }
-        if (!isLiveModel(config.modelId)) {
-            errorText = "当前模型 " + config.modelId + " 不是 Gemini Live 实时模型，请在 设置 → Live Provider 启用 gemini-live-1 或 gemini-live-duplex-1。";
-            statusDetail = "请选择 Live 模型";
-            latencyState = "未连接";
-            uiState = UI_ERROR;
-            notifyState();
-            return;
-        }
-        errorText = "";
-        connected = false;
-        modelSpeaking = false;
-        serverBusy = false;
-        audioBytesReceived = 0;
-        uiState = UI_CONNECTING;
-        statusDetail = reason == null || reason.isEmpty() ? "正在连接 Gemini Live…" : reason;
-        latencyState = "连接中";
-        if (audio != null) {
-            audio.setMaxQueueBytes(config.isDuplex()
-                    ? LiveAudioEngine.MAX_QUEUE_BYTES_DUPLEX : LiveAudioEngine.MAX_QUEUE_BYTES_LIVE);
-            audio.setPlaybackEnabled(speakerEnabled);
-        }
-        LiveDuplexClient client = new LiveDuplexClient(config, buildLiveInstructions(), buildTools(),
-                thinkingEnabled, duplexCallback);
-        duplex = client;
-        client.connect();
-        notifyState();
+        return "当前模型 " + config.modelId + " 不能用于 Live（需要文本/工具生成模型，如 gemini-helium）。";
     }
 
     private void reloadConfig() {
         if (!active) return;
         LiveAgentConfig.Config old = config;
         LiveAgentConfig.Config fresh = LiveAgentConfig.resolve(app);
-        boolean oldHasKey = old != null && old.hasKey();
-        boolean oldHasModel = old != null && old.hasModel();
-        String oldKey = old == null ? "" : clean(old.apiKey);
-        String oldModel = old == null ? "" : clean(old.modelId);
-        boolean keyChanged = !oldKey.equals(clean(fresh.apiKey));
-        boolean modelChanged = !oldModel.equals(clean(fresh.modelId));
-        boolean availabilityChanged = oldHasKey != fresh.hasKey() || oldHasModel != fresh.hasModel();
+        boolean oldValid = old != null && old.available() && old.isGoogle() && isTextModel(old.modelId);
+        boolean newValid = fresh.available() && fresh.isGoogle() && isTextModel(fresh.modelId);
+        boolean keyChanged = old == null || !clean(old.apiKey).equals(clean(fresh.apiKey));
+        boolean modelChanged = old == null || !clean(old.modelId).equals(clean(fresh.modelId));
         config = fresh;
-        if (!fresh.hasKey() || !fresh.hasModel() || !fresh.isGoogle() || !isLiveModel(fresh.modelId)) {
-            cancelReconnect();
-            actionEpoch++;
-            resolveApprovalInternal(false);
-            closeDuplex();
-            latencyState = "未连接";
-            if (!fresh.hasKey()) {
-                errorText = keyMissingMessage();
-                statusDetail = "等待配置 Live Provider Key";
-            } else if (!fresh.hasModel()) {
-                errorText = noModelMessage();
-                statusDetail = "等待选择 Live 模型";
-            } else if (!fresh.isGoogle()) {
-                errorText = "Live 实时音视频双工仅支持 Google Live Provider（Gemini Live API）。";
-                statusDetail = "Live Provider 配置不支持";
-            } else {
-                errorText = "当前模型 " + fresh.modelId + " 不是 Gemini Live 实时模型，请选择 gemini-live-1 或 gemini-live-duplex-1。";
-                statusDetail = "请选择 Live 模型";
+        if (!newValid) {
+            if (requestActive) {
+                requestActive = false;
+                if (modelClient != null) modelClient.cancel();
             }
+            pendingInputs.clear();
+            pendingModelContinuation = false;
+            errorText = configErrorText();
+            statusDetail = errorText;
             uiState = UI_ERROR;
+            latencyState = "未配置";
             notifyState();
             return;
         }
-        if (keyChanged || modelChanged || availabilityChanged) {
-            if (modelChanged && oldHasModel) {
-                companionText = "已切换到 " + fresh.modelLabel + "。";
-                remember("棱跃: " + companionText);
-                if (mirror != null) mirror.appendLiveCompanion(companionText);
-            } else if (!oldHasKey && fresh.hasKey()) {
-                companionText = "已接上 " + fresh.modelLabel + "，准备好了。";
-                if (mirror != null) mirror.appendLiveCompanion(companionText);
+        if (modelChanged || keyChanged || !oldValid) {
+            if (requestActive) {
+                requestActive = false;
+                if (modelClient != null) modelClient.cancel();
+                consecutiveErrors = 0;
+                if (modelHistory.length() > 0) {
+                    sendModelRequest();
+                } else {
+                    refreshUiState();
+                    notifyState();
+                }
+            } else {
+                if (modelChanged && old != null && old.hasModel()) {
+                    companionText = "已切换到 " + fresh.modelLabel + "。";
+                    remember("棱跃: " + companionText);
+                    if (mirror != null) mirror.appendLiveCompanion(companionText);
+                    Log.i(TAG, "Live model switched to " + fresh.modelId);
+                }
+                errorText = "";
+                refreshUiState();
+                notifyState();
+                if (!toolBatchActive && !pendingInputs.isEmpty()) schedulePump(0L);
             }
-            connectDuplex(modelChanged
-                    ? "已切换模型 · 正在连接 " + fresh.modelLabel + "…"
-                    : "正在重新连接 Gemini Live…");
-            notifyState();
         } else {
-            if (uiState == UI_ERROR && connected) {
+            if (uiState == UI_ERROR && newValid) {
                 errorText = "";
                 refreshUiState();
             }
             notifyHudOnly();
         }
-    }
-
-    private static String keyMissingMessage() {
-        return "Live Provider 未配置 API Key。请在 设置 → Live Provider 填写 Google AI Studio (Gemini) API Key，或点「填写 Key」。";
-    }
-
-    private static String noModelMessage() {
-        return "未选择 Live 模型。请点 HUD 的模型名称选择 Gemini Live 1 / Gemini Live Duplex 1，或在 设置 → Live Provider 中启用 Live 模型。";
     }
 
     void onServiceDestroyed() {
@@ -693,19 +449,27 @@ final class LiveAgentSession {
         boolean wasActive = active;
         active = false;
         main.removeCallbacks(frameTicker);
-        cancelReconnect();
         actionEpoch++;
         resolveApprovalInternal(false);
-        closeDuplex();
+        pendingInputs.clear();
+        pendingModelContinuation = false;
+        if (modelClient != null) {
+            try {
+                modelClient.close();
+            } catch (Throwable ignored) {
+            }
+            modelClient = null;
+        }
         if (actionExecutor != null) {
             List<Runnable> dropped = actionExecutor.shutdownNow();
-            if (!dropped.isEmpty()) Log.d(TAG, "Dropped queued tool calls: " + dropped.size());
+            if (!dropped.isEmpty()) Log.d(TAG, "Dropped queued tool batches: " + dropped.size());
+            actionExecutor = null;
         }
-        LiveAudioEngine engine = audio;
-        audio = null;
-        if (engine != null) {
+        LiveVadRecorder rec = recorder;
+        recorder = null;
+        if (rec != null) {
             try {
-                engine.stop();
+                rec.stop();
             } catch (Throwable ignored) {
             }
         }
@@ -715,7 +479,8 @@ final class LiveAgentSession {
             } catch (Throwable ignored) {
             }
         }
-        pendingToolCalls = 0;
+        requestActive = false;
+        toolBatchActive = false;
         approvalPending = false;
         approvalText = "";
         pendingApprovalLatch = null;
@@ -744,11 +509,11 @@ final class LiveAgentSession {
     String statusLabel() {
         switch (uiState) {
             case UI_LISTENING:
-                return "正在看屏 · 在听";
+                return "正在听你说";
             case UI_OBSERVING:
                 return "陪伴观察中";
             case UI_THINKING:
-                return "正在回应";
+                return "正在思考";
             case UI_ACTING:
                 return "正在操作";
             case UI_APPROVAL:
@@ -759,7 +524,7 @@ final class LiveAgentSession {
                 return needsConfig() ? "待配置" : "连接异常";
             case UI_CONNECTING:
             default:
-                return "连接中";
+                return "准备中";
         }
     }
 
@@ -791,10 +556,6 @@ final class LiveAgentSession {
         return proactiveEnabled;
     }
 
-    boolean isSpeakerEnabled() {
-        return speakerEnabled;
-    }
-
     boolean isThinkingEnabled() {
         return thinkingEnabled;
     }
@@ -804,7 +565,7 @@ final class LiveAgentSession {
     }
 
     boolean needsConfig() {
-        return config == null || !config.available() || !config.isGoogle() || !isLiveModel(config.modelId);
+        return config == null || !config.available() || !config.isGoogle() || !isTextModel(config.modelId);
     }
 
     String getUserText() {
@@ -832,11 +593,11 @@ final class LiveAgentSession {
     }
 
     boolean isTurnActive() {
-        return modelSpeaking || serverBusy || pendingToolCalls > 0 || approvalPending;
+        return requestActive || toolBatchActive || !pendingInputs.isEmpty() || approvalPending;
     }
 
     boolean isVoiceActive() {
-        return !micMuted;
+        return !micMuted && active && !ownUiForeground && screenInteractive;
     }
 
     String getMicLabel() {
@@ -851,6 +612,9 @@ final class LiveAgentSession {
         } else if (audioNotice != null && !audioNotice.isEmpty()) {
             d = d.isEmpty() ? audioNotice : d + " · " + audioNotice;
         }
+        if (!pendingInputs.isEmpty() && d != null && !d.contains("补充")) {
+            d = d + " · 已缓存 " + pendingInputs.size() + " 条新输入";
+        }
         return d;
     }
 
@@ -860,7 +624,6 @@ final class LiveAgentSession {
 
     String contextLine() {
         String pkg = foregroundPackage == null ? "" : foregroundPackage;
-        boolean sameAsContext = pkg.equals(lastContextApp);
         String label = lastContextApp != null && !lastContextApp.isEmpty() ? lastContextApp : pkg;
         if (label == null || label.isEmpty()) label = "等待画面";
         StringBuilder sb = new StringBuilder(label);
@@ -871,14 +634,14 @@ final class LiveAgentSession {
             sb.append(" · 等待首帧");
         }
         if (lastContextNodes > 0) sb.append(" · ").append(lastContextNodes).append(" 节点");
-        if (active && !connected) sb.append(" · 连接中");
         if (ownUiForeground || !screenInteractive) sb.append(" · 已暂停");
-        if (LiveSafety.isSensitivePackage(pkg)) sb.append(" · 敏感界面仅陪伴");
+        else if (micMuted) sb.append(" · 麦克风静音");
+        else sb.append(" · 本地 VAD");
         if (frame != null && frame.dark) sb.append(" · 画面不可见");
+        if (LiveSafety.isSensitivePackage(pkg)) sb.append(" · 敏感界面仅陪伴");
         return sb.toString();
     }
 
-    /** HUD is refreshed at most every ~150 ms by LiveHudOverlay; this is a cheap flag bump. */
     private void notifyHudOnly() {
         LiveHudOverlay.notifySessionChanged();
     }
@@ -898,20 +661,24 @@ final class LiveAgentSession {
             uiState = UI_PAUSED;
             return;
         }
-        if (uiState == UI_ERROR && !connected && errorText != null && !errorText.isEmpty()) return;
-        if (pendingToolCalls > 0) {
+        if (needsConfig()) {
+            uiState = UI_ERROR;
+            return;
+        }
+        if (toolBatchActive) {
             uiState = UI_ACTING;
             return;
         }
-        if (modelSpeaking || serverBusy) {
+        if (requestActive) {
             uiState = UI_THINKING;
             return;
         }
-        if (connected) {
-            uiState = UI_LISTENING;
+        if (pendingModelContinuation || !pendingInputs.isEmpty()) {
+            uiState = UI_THINKING;
             return;
         }
-        uiState = UI_CONNECTING;
+        if (uiState == UI_ERROR && errorText != null && !errorText.isEmpty()) return;
+        uiState = UI_LISTENING;
     }
 
     // ------------------------------------------------------------------ preference actions
@@ -948,24 +715,7 @@ final class LiveAgentSession {
         proactiveEnabled = !proactiveEnabled;
         LiveAgentConfig.prefs(app).edit()
                 .putBoolean(LiveAgentConfig.PREF_PROACTIVE, proactiveEnabled).apply();
-        statusDetail = proactiveEnabled ? "主动陪伴已开启" : "主动陪伴已关闭";
-        if (active && connected) {
-            connectDuplex((proactiveEnabled ? "主动陪伴已开启" : "主动陪伴已关闭") + " · 正在重连 Gemini Live…");
-        } else {
-            notifyState();
-        }
-    }
-
-    void toggleSpeaker() {
-        speakerEnabled = !speakerEnabled;
-        LiveAgentConfig.prefs(app).edit()
-                .putBoolean(LiveAgentConfig.PREF_SPEAKER, speakerEnabled).apply();
-        LiveAudioEngine engine = audio;
-        if (engine != null) {
-            engine.setPlaybackEnabled(speakerEnabled);
-            if (!speakerEnabled) engine.flushPlayback();
-        }
-        statusDetail = speakerEnabled ? "语音播放已开启" : "语音播放已关闭";
+        statusDetail = proactiveEnabled ? "主动陪伴已开启 · 下一轮生效" : "主动陪伴已关闭 · 下一轮生效";
         notifyState();
     }
 
@@ -973,23 +723,19 @@ final class LiveAgentSession {
         thinkingEnabled = !thinkingEnabled;
         LiveAgentConfig.prefs(app).edit()
                 .putBoolean(LiveAgentConfig.PREF_THINKING, thinkingEnabled).apply();
-        statusDetail = thinkingEnabled ? "思考已开启 · 正在重连 Gemini Live…" : "思考已关闭 · 正在重连 Gemini Live…";
-        if (active && connected) {
-            connectDuplex(statusDetail);
-        } else {
-            notifyState();
-        }
+        statusDetail = thinkingEnabled ? "思考已开启 · 下一轮生效" : "思考已关闭 · 下一轮生效";
+        notifyState();
     }
 
     void onMicButtonPressed() {
         micMuted = !micMuted;
         updateMediaPolicy();
-        statusDetail = micMuted ? "麦克风已静音（连接与画面保持）" : "麦克风已开启";
+        statusDetail = micMuted ? "麦克风已静音 · 仍可打字或继续当前任务" : "麦克风已开启";
         notifyState();
     }
 
     void markHudCollapsedForCleanFrame() {
-        // Screen frames stream continuously; nothing to clean up.
+        // Screen frames are captured lazily; nothing to clean up.
     }
 
     void submitText(String raw) {
@@ -1011,27 +757,21 @@ final class LiveAgentSession {
             }
             approve(false);
         }
-        if (!config.available()) reloadConfig();
-        if (!config.available()) {
-            errorText = !config.hasKey() ? keyMissingMessage() : noModelMessage();
-            statusDetail = !config.hasKey() ? "等待配置 Live Provider Key" : "等待选择 Live 模型";
+        if (needsConfig()) reloadConfig();
+        if (needsConfig()) {
+            errorText = configErrorText();
+            statusDetail = errorText;
             uiState = UI_ERROR;
             notifyState();
             return;
         }
-        if (config.isDuplex()) {
-            statusDetail = "Gemini Live Duplex 1 不支持中途文字输入，请直接说话；或在 HUD 切换到 Gemini Live 1。";
-            notifyHudOnly();
-            return;
-        }
-        LiveDuplexClient c = duplex;
-        if (c == null || !c.isReady()) {
-            statusDetail = "Live 还在连接，稍等一下再发送…";
-            notifyHudOnly();
-            return;
-        }
+        UserInput input = new UserInput();
+        input.text = text;
+        input.createdAt = System.currentTimeMillis();
+        pendingInputs.addLast(input);
         userText = text;
         partialText = "";
+        errorText = "";
         remember("用户: " + clip(text, 90));
         if (mirror != null) {
             mirror.appendLiveUser(text);
@@ -1041,24 +781,391 @@ final class LiveAgentSession {
                         clip(text.replace('\n', ' '), 28), "实时接管"));
             }
         }
-        if (!c.sendText(text)) {
-            statusDetail = "文字发送失败，请稍后重试";
+        statusDetail = requestActive || toolBatchActive ? "已收到文字 · 当前步骤结束后一起处理" : "收到文字 · 处理中…";
+        if (screen != null) screen.requestCaptureNow(true);
+        notifyHudOnly();
+        if (!requestActive && !toolBatchActive) schedulePump(FRESH_FRAME_WAIT_MS);
+    }
+
+    private void handleVoiceUtterance(byte[] wav, long durationMs) {
+        if (!active || wav == null || wav.length <= 44) return;
+        if (needsConfig()) reloadConfig();
+        if (needsConfig()) {
+            errorText = configErrorText();
+            statusDetail = errorText;
+            uiState = UI_ERROR;
+            notifyState();
+            return;
+        }
+        UserInput input = new UserInput();
+        input.wav = wav;
+        input.durationMs = durationMs;
+        input.createdAt = System.currentTimeMillis();
+        pendingInputs.addLast(input);
+        String seconds = String.format(Locale.ROOT, "%.1f", durationMs / 1000f);
+        userText = "语音输入 " + seconds + " 秒";
+        partialText = "";
+        errorText = "";
+        remember("用户语音 " + seconds + " 秒");
+        if (mirror != null) {
+            mirror.appendLiveUser("（语音输入 " + seconds + " 秒）");
+            if (!titleFromUser) {
+                titleFromUser = true;
+                mirror.retitle(HistoryLabels.prefix("【实时】", "语音指令 " + seconds + "s", "实时接管"));
+            }
+        }
+        statusDetail = requestActive || toolBatchActive ? "收到补充语音 · 当前步骤结束后一起处理" : "收到语音 · 处理中…";
+        Log.i(TAG, "voice utterance " + seconds + "s bytes=" + wav.length
+                + " busy=" + (requestActive || toolBatchActive) + " queued=" + pendingInputs.size());
+        if (screen != null) screen.requestCaptureNow(true);
+        notifyHudOnly();
+        if (!requestActive && !toolBatchActive) schedulePump(FRESH_FRAME_WAIT_MS);
+    }
+
+    private void schedulePump(long delayMs) {
+        if (!active) return;
+        main.postDelayed(() -> {
+            if (active) pump();
+        }, Math.max(0L, delayMs));
+    }
+
+    // ------------------------------------------------------------------ steering/queue loop
+
+    private void pump() {
+        if (!active || requestActive || toolBatchActive || approvalPending) return;
+        if (needsConfig()) {
+            errorText = configErrorText();
+            statusDetail = errorText;
+            uiState = UI_ERROR;
+            notifyState();
+            return;
+        }
+        if (pendingInputs.isEmpty()) {
+            if (pendingModelContinuation) {
+                sendModelRequest();
+            } else {
+                refreshUiState();
+                notifyHudOnly();
+            }
+            return;
+        }
+        List<UserInput> inputs = new ArrayList<>();
+        while (!pendingInputs.isEmpty()) inputs.add(pendingInputs.removeFirst());
+        try {
+            JSONObject userContent = buildUserContent(inputs);
+            modelHistory.put(userContent);
+            trimHistory();
+        } catch (Throwable error) {
+            Log.w(TAG, "Unable to build user content", error);
+            errorText = "构建请求失败：" + shortMessage(error);
+            statusDetail = errorText;
+            uiState = UI_ERROR;
+            notifyState();
+            return;
+        }
+        pendingModelContinuation = false;
+        sendModelRequest();
+    }
+
+    private JSONObject buildUserContent(List<UserInput> inputs) throws Exception {
+        JSONObject content = new JSONObject();
+        content.put("role", "user");
+        JSONArray parts = new JSONArray();
+        for (UserInput input : inputs) {
+            if (input.wav != null && input.wav.length > 0) {
+                JSONObject inline = new JSONObject();
+                inline.put("mimeType", "audio/wav");
+                inline.put("data", Base64.encodeToString(input.wav, Base64.NO_WRAP));
+                parts.put(new JSONObject().put("inlineData", inline));
+            }
+            if (input.text != null && !input.text.trim().isEmpty()) {
+                parts.put(new JSONObject().put("text", input.text.trim()));
+            }
+        }
+        LiveScreenSource.Frame frame = screen == null ? null : screen.latest();
+        if (frame != null && frame.jpeg != null && frame.jpeg.length > 0 && !frame.dark) {
+            JSONObject inline = new JSONObject();
+            inline.put("mimeType", "image/jpeg");
+            inline.put("data", Base64.encodeToString(frame.jpeg, Base64.NO_WRAP));
+            parts.put(new JSONObject().put("inlineData", inline));
+        } else {
+            parts.put(new JSONObject().put("text",
+                    frame != null && frame.dark
+                            ? "（当前屏幕画面不可见，请优先调用 get_screen 读取无障碍树。）"
+                            : "（暂时没有屏幕画面，请调用 get_screen 读取当前界面。）"));
+        }
+        content.put("parts", parts);
+        return content;
+    }
+
+    private void sendModelRequest() {
+        if (!active || requestActive || toolBatchActive) return;
+        if (needsConfig()) {
+            errorText = configErrorText();
+            statusDetail = errorText;
+            uiState = UI_ERROR;
+            notifyState();
+            return;
+        }
+        if (modelHistory.length() == 0) return;
+        if (modelClient == null) modelClient = new LiveTextClient();
+        requestActive = true;
+        errorText = "";
+        companionText = "";
+        currentModelText = "";
+        lastRequestStartedAt = SystemClock.uptimeMillis();
+        lastTurnUiAt = 0L;
+        statusDetail = "正在理解…";
+        latencyState = "本地 VAD · 请求中";
+        uiState = UI_THINKING;
+        Log.i(TAG, "request start model=" + config.modelId + " history=" + modelHistory.length()
+                + " queue=" + pendingInputs.size() + " thinking=" + thinkingEnabled);
+        notifyState();
+        final LiveTextClient.Callback callback = new LiveTextClient.Callback() {
+            @Override
+            public void onTextDelta(String delta) {
+                if (!active || !requestActive || delta == null || delta.isEmpty()) return;
+                currentModelText += delta;
+                companionText = currentModelText.trim();
+                statusDetail = "正在回应…";
+                long now = SystemClock.uptimeMillis();
+                if (now - lastTextNotifyAt >= 70L) {
+                    lastTextNotifyAt = now;
+                    notifyHudOnly();
+                }
+            }
+
+            @Override
+            public void onComplete(JSONArray modelParts, String text, JSONArray functionCalls, JSONObject usage) {
+                if (!active || !requestActive) return;
+                requestActive = false;
+                consecutiveErrors = 0;
+                long elapsed = Math.max(0L, SystemClock.uptimeMillis() - lastRequestStartedAt);
+                lastRequestLatencyMs = elapsed;
+                latencyState = "本地 VAD · 上轮 " + String.format(Locale.ROOT, "%.1fs", elapsed / 1000f);
+                try {
+                    JSONObject modelContent = new JSONObject();
+                    modelContent.put("role", "model");
+                    modelContent.put("parts", modelParts == null ? new JSONArray() : modelParts);
+                    modelHistory.put(modelContent);
+                    trimHistory();
+                } catch (Throwable error) {
+                    Log.w(TAG, "Unable to append model history", error);
+                }
+                String finalText = text == null ? "" : text.trim();
+                if (!finalText.isEmpty()) {
+                    companionText = finalText;
+                    remember("棱跃: " + clip(finalText, 90));
+                    if (mirror != null) mirror.appendLiveCompanion(finalText);
+                } else if (currentModelText != null && !currentModelText.trim().isEmpty()) {
+                    companionText = currentModelText.trim();
+                }
+                int calls = functionCalls == null ? 0 : functionCalls.length();
+                Log.i(TAG, "request complete ms=" + elapsed + " textChars=" + finalText.length()
+                        + " functionCalls=" + calls + " history=" + modelHistory.length()
+                        + " usage=" + usageSummary(usage));
+                if (calls > 0) {
+                    startToolBatch(functionCalls);
+                } else {
+                    if (finalText.isEmpty()) statusDetail = "在听你说";
+                    else statusDetail = "在听你说";
+                    refreshUiState();
+                    notifyState();
+                    if (!pendingInputs.isEmpty()) schedulePump(0L);
+                }
+            }
+
+            @Override
+            public void onError(String message) {
+                if (!active || !requestActive) return;
+                requestActive = false;
+                consecutiveErrors++;
+                errorText = message == null ? "模型请求失败" : message;
+                statusDetail = errorText;
+                latencyState = "本地 VAD · 出错";
+                uiState = UI_ERROR;
+                Log.w(TAG, "request error (" + consecutiveErrors + "): " + errorText);
+                notifyState();
+                if (!pendingInputs.isEmpty() && consecutiveErrors <= 1) {
+                    main.postDelayed(() -> {
+                        if (active) pump();
+                    }, 1500L);
+                }
+            }
+
+            @Override
+            public void onCanceled() {
+                if (!active) return;
+                requestActive = false;
+                refreshUiState();
+                notifyHudOnly();
+            }
+        };
+        modelClient.startTurn(config, buildLiveInstructions(), modelHistory, buildTools(),
+                thinkingEnabled, callback);
+    }
+
+    private static String usageSummary(JSONObject usage) {
+        if (usage == null) return "n/a";
+        return usage.optInt("promptTokenCount", 0) + "in/"
+                + (usage.optInt("candidatesTokenCount", 0) + usage.optInt("thoughtsTokenCount", 0))
+                + "out";
+    }
+
+    private void startToolBatch(JSONArray functionCalls) {
+        if (!active || functionCalls == null || functionCalls.length() == 0) return;
+        toolBatchActive = true;
+        uiState = UI_ACTING;
+        statusDetail = "正在操作…";
+        notifyState();
+        ToolBatchTask task = new ToolBatchTask();
+        task.calls = functionCalls;
+        task.epoch = actionEpoch;
+        ExecutorService executor = actionExecutor;
+        if (executor == null || executor.isShutdown()) {
+            toolBatchActive = false;
+            refreshUiState();
             notifyHudOnly();
             return;
         }
-        serverBusy = true;
-        statusDetail = "已发送文字 · 等待回应…";
+        try {
+            executor.execute(() -> runToolBatch(task));
+        } catch (Throwable error) {
+            toolBatchActive = false;
+            errorText = "无法调度工具调用";
+            uiState = UI_ERROR;
+            Log.w(TAG, "Unable to schedule tool batch", error);
+            notifyState();
+        }
+    }
+
+    private void runToolBatch(ToolBatchTask task) {
+        JSONArray responses = new JSONArray();
+        if (task.calls == null) task.calls = new JSONArray();
+        for (int i = 0; i < task.calls.length(); i += 1) {
+            JSONObject call = task.calls.optJSONObject(i);
+            if (call == null) continue;
+            String name = call.optString("name", "");
+            String callId = call.optString("id", "");
+            JSONObject args = call.optJSONObject("args");
+            if (args == null) args = new JSONObject();
+            JSONObject result;
+            try {
+                if (!active || task.epoch != actionEpoch) {
+                    result = errorJson("canceled", "已取消");
+                } else if ("get_screen".equals(name)) {
+                    ToolTask t = new ToolTask();
+                    t.name = name;
+                    t.args = args;
+                    t.epoch = task.epoch;
+                    result = toolGetScreen(t);
+                } else if ("act".equals(name)) {
+                    ToolTask t = new ToolTask();
+                    t.name = name;
+                    t.args = args;
+                    t.epoch = task.epoch;
+                    result = toolAct(t, args);
+                } else {
+                    result = errorJson("unknown_tool", "未知工具：" + name);
+                }
+            } catch (Throwable error) {
+                Log.w(TAG, "Tool failed: " + name, error);
+                result = errorJson("tool_exception", "工具执行出错：" + shortMessage(error));
+            }
+            try {
+                JSONObject functionResponse = new JSONObject();
+                functionResponse.put("name", name);
+                if (!callId.isEmpty()) functionResponse.put("id", callId);
+                functionResponse.put("response", result == null ? new JSONObject() : result);
+                responses.put(new JSONObject().put("functionResponse", functionResponse));
+            } catch (Throwable error) {
+                Log.w(TAG, "Unable to build functionResponse", error);
+            }
+            Log.i(TAG, "tool result name=" + name + " ok=" + (result != null && result.optBoolean("ok", false))
+                    + " summary=" + (result == null ? "" : clip(result.optString("summary", ""), 120)));
+        }
+        final JSONArray finalResponses = responses;
+        main.post(() -> onToolBatchFinished(task, finalResponses));
+    }
+
+    private void onToolBatchFinished(ToolBatchTask task, JSONArray responses) {
+        if (!active) return;
+        toolBatchActive = false;
+        try {
+            JSONArray parts = new JSONArray();
+            for (int i = 0; i < responses.length(); i += 1) {
+                JSONObject response = responses.optJSONObject(i);
+                if (response != null) parts.put(response);
+            }
+            JSONObject content = new JSONObject();
+            content.put("role", "user");
+            content.put("parts", parts);
+            modelHistory.put(content);
+            trimHistory();
+        } catch (Throwable error) {
+            Log.w(TAG, "Unable to append function responses", error);
+        }
+        if (task.epoch != actionEpoch) {
+            // Explicit cancel / human takeover: keep history protocol-complete with the
+            // canceled tool responses, but do not automatically start another model turn.
+            pendingModelContinuation = false;
+            refreshUiState();
+            notifyState();
+            return;
+        }
+        pendingModelContinuation = true;
+        if (screen != null) screen.requestCaptureNow(true);
         refreshUiState();
-        notifyState();
+        notifyHudOnly();
+        if (!pendingInputs.isEmpty()) schedulePump(FRESH_FRAME_WAIT_MS);
+        else pump();
+    }
+
+    private void trimHistory() {
+        while (modelHistory.length() > MAX_HISTORY_ENTRIES) {
+            modelHistory.remove(0);
+        }
+        while (modelHistory.length() > 0) {
+            JSONObject first = modelHistory.optJSONObject(0);
+            if (first == null) {
+                modelHistory.remove(0);
+                continue;
+            }
+            boolean userRole = "user".equals(first.optString("role", ""));
+            if (!userRole) {
+                modelHistory.remove(0);
+                continue;
+            }
+            JSONArray parts = first.optJSONArray("parts");
+            boolean functionResponseOnly = parts != null && parts.length() > 0;
+            if (parts != null) {
+                for (int i = 0; i < parts.length(); i += 1) {
+                    JSONObject part = parts.optJSONObject(i);
+                    if (part != null && (part.has("inlineData") || part.has("text")) && !part.has("functionResponse")) {
+                        functionResponseOnly = false;
+                        break;
+                    }
+                }
+            }
+            if (!functionResponseOnly) break;
+            modelHistory.remove(0);
+        }
     }
 
     void interruptByUser(String reason) {
         main.post(() -> {
             if (!active) return;
-            LiveAudioEngine engine = audio;
-            if (engine != null) engine.flushPlayback();
-            modelSpeaking = false;
-            statusDetail = "已停止播放 · 直接开口说话就能打断我";
+            actionEpoch++;
+            resolveApprovalInternal(false);
+            pendingInputs.clear();
+            pendingModelContinuation = false;
+            if (requestActive) {
+                requestActive = false;
+                if (modelClient != null) modelClient.cancel();
+            }
+            if (partialText != null && partialText.startsWith("正在收音")) partialText = "";
+            statusDetail = "已取消当前生成 · 在听你说";
+            errorText = "";
             refreshUiState();
             notifyState();
         });
@@ -1110,21 +1217,19 @@ final class LiveAgentSession {
         ownUiForeground = own;
         if (!active) return;
         if (own) {
-            actionEpoch++;
             resolveApprovalInternal(false);
-            LiveAudioEngine engine = audio;
-            if (engine != null) engine.flushPlayback();
             LiveAnnotationOverlay.setVisible(false);
             uiState = UI_PAUSED;
             statusDetail = "已暂停 · 回到其他应用后继续";
         } else {
             if (screenInteractive) {
-                uiState = connected ? UI_LISTENING : (uiState == UI_ERROR ? UI_ERROR : UI_CONNECTING);
-                if (connected) statusDetail = "已恢复 · 直接说话";
+                uiState = needsConfig() ? UI_ERROR : UI_LISTENING;
+                if (!needsConfig()) statusDetail = "已恢复 · 在听你说";
             }
             if (screen != null) screen.requestCaptureNow(true);
         }
         updateMediaPolicy();
+        refreshUiState();
         notifyState();
     }
 
@@ -1133,18 +1238,16 @@ final class LiveAgentSession {
         screenInteractive = interactive;
         if (!active) return;
         if (!interactive) {
-            actionEpoch++;
             resolveApprovalInternal(false);
-            LiveAudioEngine engine = audio;
-            if (engine != null) engine.flushPlayback();
             uiState = UI_PAUSED;
             statusDetail = "屏幕已锁定 · 实时会话暂停";
         } else if (!ownUiForeground) {
-            uiState = connected ? UI_LISTENING : (uiState == UI_ERROR ? UI_ERROR : UI_CONNECTING);
-            if (connected) statusDetail = "已恢复 · 直接说话";
+            uiState = needsConfig() ? UI_ERROR : UI_LISTENING;
+            if (!needsConfig()) statusDetail = "已恢复 · 在听你说";
             if (screen != null) screen.requestCaptureNow(true);
         }
         updateMediaPolicy();
+        refreshUiState();
         notifyState();
     }
 
@@ -1156,7 +1259,7 @@ final class LiveAgentSession {
             approve(false);
             return;
         }
-        if (pendingToolCalls > 0) {
+        if (toolBatchActive) {
             actionEpoch++;
             statusDetail = "你接管了，我先停下。";
             notifyHudOnly();
@@ -1169,13 +1272,11 @@ final class LiveAgentSession {
 
     private void updateMediaPolicy() {
         boolean paused = isMediaPaused();
-        if (screen != null) {
-            screen.setCapturePaused(paused);
-        }
-        LiveAudioEngine engine = audio;
-        if (engine != null) {
-            engine.setInputSuppressed(paused);
-            engine.setMicMuted(micMuted);
+        if (screen != null) screen.setCapturePaused(paused);
+        LiveVadRecorder rec = recorder;
+        if (rec != null) {
+            rec.setPaused(paused);
+            rec.setMuted(micMuted);
         }
         LiveAnnotationOverlay.setVisible(active && annotationsEnabled && !paused);
     }
@@ -1189,23 +1290,9 @@ final class LiveAgentSession {
             if (first) {
                 LiveAnnotationOverlay.setVisible(annotationsEnabled && !ownUiForeground && screenInteractive);
             }
-            if (first || wall - lastFrameUiNotifyAt > 700L) {
+            if (first || wall - lastFrameUiNotifyAt > 500L) {
                 lastFrameUiNotifyAt = wall;
                 notifyHudOnly();
-            }
-            LiveDuplexClient c = duplex;
-            if (c == null || !c.isReady() || isMediaPaused()
-                    || frame.jpeg == null || frame.jpeg.length == 0) {
-                return;
-            }
-            long now = SystemClock.uptimeMillis();
-            if (first || now - lastFrameSentAt >= FRAME_SEND_INTERVAL_MS) {
-                lastFrameSentAt = now;
-                c.sendVideoFrame(frame.jpeg);
-                if (first || frame.seq % 10 == 0) {
-                    Log.i(TAG, "video frame sent seq=" + frame.seq + " bytes=" + frame.jpeg.length
-                            + " " + frame.width + "x" + frame.height);
-                }
             }
         });
     }
@@ -1228,58 +1315,6 @@ final class LiveAgentSession {
     }
 
     // ------------------------------------------------------------------ tool execution
-
-    private static final class ToolTask {
-        String callId;
-        String name;
-        JSONObject args;
-        int epoch;
-    }
-
-    private static final class ApprovalDecision {
-        boolean allowed;
-        boolean timeout;
-    }
-
-    private void runToolTask(ToolTask task) {
-        JSONObject result;
-        boolean isError = false;
-        try {
-            if ("get_screen".equals(task.name)) {
-                result = toolGetScreen(task);
-            } else if ("act".equals(task.name)) {
-                result = toolAct(task, task.args);
-            } else {
-                result = errorJson("unknown_tool", "未知工具：" + task.name);
-                isError = true;
-            }
-        } catch (Throwable error) {
-            Log.w(TAG, "Tool task failed", error);
-            result = errorJson("tool_exception", "工具执行出错：" + shortMessage(error));
-            isError = true;
-        }
-        if (result == null) {
-            result = errorJson("tool_exception", "工具没有返回结果");
-            isError = true;
-        }
-        final JSONObject finalResult = result;
-        final boolean finalError = isError || !finalResult.optBoolean("ok", true);
-        main.post(() -> onToolFinished(task, finalResult, finalError));
-    }
-
-    private void onToolFinished(ToolTask task, JSONObject result, boolean isError) {
-        if (!active) return;
-        pendingToolCalls = Math.max(0, pendingToolCalls - 1);
-        LiveDuplexClient c = duplex;
-        if (c != null) c.sendFunctionResult(task.callId, task.name, result, isError);
-        String summary = result == null ? "" : result.optString("summary", "");
-        Log.i(TAG, "function_result name=" + task.name + " ok=" + !isError + " summary=" + clip(summary, 160));
-        if (summary != null && !summary.isEmpty() && "act".equals(task.name)) {
-            statusDetail = summary;
-        }
-        refreshUiState();
-        notifyState();
-    }
 
     private JSONObject toolGetScreen(ToolTask task) throws Exception {
         if (!active) return errorJson("inactive", "实时会话已结束");
@@ -1338,7 +1373,7 @@ final class LiveAgentSession {
         if (LiveDsl.SAY.equals(action.kind) || LiveDsl.DONE.equals(action.kind)
                 || LiveDsl.ASK.equals(action.kind) || LiveDsl.SILENT.equals(action.kind)
                 || LiveDsl.NOOP.equals(action.kind)) {
-            return simpleOk("已收到；请直接用语音自然交流，不需要 say/done 命令");
+            return simpleOk("已收到；请直接输出文字回应，不需要 say/done 命令");
         }
         if (LiveDsl.INVALID.equals(action.kind)) {
             return errorJson("invalid_command", action.text == null ? "命令无效" : action.text);
@@ -1347,7 +1382,7 @@ final class LiveAgentSession {
             return errorJson("unsupported", "不支持的命令：" + action.kind);
         }
 
-        if (!active || task.epoch != actionEpoch) return errorJson("canceled", "已打断");
+        if (!active || task.epoch != actionEpoch) return errorJson("canceled", "已取消");
         if (mode != LiveAgentConfig.MODE_DRIVE) {
             return errorJson("guide_mode", "讲解模式不执行控制操作，请只说话和标注");
         }
@@ -1402,7 +1437,7 @@ final class LiveAgentSession {
                 return errorJson(timeout ? "approval_timeout" : "canceled",
                         timeout ? "确认超时，已取消（未执行）" : "用户取消了这一步（未执行）");
             }
-            if (task.epoch != actionEpoch || !active) return errorJson("canceled", "已打断");
+            if (task.epoch != actionEpoch || !active) return errorJson("canceled", "已取消");
             snapshot = service.snapshot(120);
             if (snapshot == null || snapshot.hidden) return errorJson("no_window", "当前没有可读取的窗口");
             pkg = snapshot.packageName == null ? "" : snapshot.packageName;
@@ -1419,7 +1454,7 @@ final class LiveAgentSession {
                 return r;
             }
         }
-        if (!active || task.epoch != actionEpoch) return errorJson("canceled", "已打断");
+        if (!active || task.epoch != actionEpoch) return errorJson("canceled", "已取消");
         if (mode != LiveAgentConfig.MODE_DRIVE) {
             return errorJson("guide_mode", "讲解模式不执行控制操作，请只说话和标注");
         }
@@ -1901,40 +1936,38 @@ final class LiveAgentSession {
         return value == null ? "" : value.trim();
     }
 
-    private static boolean isLiveModel(String modelId) {
-        if (modelId == null) return false;
-        return modelId.trim().toLowerCase(Locale.ROOT).startsWith("gemini-live");
-    }
-
     // ------------------------------------------------------------------ instructions & tools
 
     private JSONArray buildTools() {
         JSONArray tools = new JSONArray();
         try {
             JSONObject act = new JSONObject();
-            act.put("type", "function");
             act.put("name", "act");
             act.put("description", "在手机上执行一条动作或标注命令（单行）：tap / longpress / type / enter / scroll / swipe / back / home / recents / notifications / open / wait，或 circle / highlight / arrow / line / label / tapmark / clear，或 mode drive|guide。坐标是 0–1000 归一化坐标；eid 来自最新一次 get_screen 或 act 返回的屏幕树。");
             JSONObject actParams = new JSONObject();
-            actParams.put("type", "object");
+            actParams.put("type", "OBJECT");
             JSONObject actProps = new JSONObject();
             actProps.put("command", new JSONObject()
-                    .put("type", "string")
+                    .put("type", "STRING")
                     .put("description", "单行命令，例如：tap e12、type e3 你好 | submit、circle 280 420 70 设置"));
             actParams.put("properties", actProps);
             actParams.put("required", new JSONArray().put("command"));
             act.put("parameters", actParams);
-            tools.put(act);
 
             JSONObject getScreen = new JSONObject();
-            getScreen.put("type", "function");
             getScreen.put("name", "get_screen");
             getScreen.put("description", "读取当前前台应用、屏幕尺寸和最新无障碍树（带 eid 的控件列表）。需要按 eid 精确操作或不确定界面内容时调用。");
             JSONObject gsParams = new JSONObject();
-            gsParams.put("type", "object");
+            gsParams.put("type", "OBJECT");
             gsParams.put("properties", new JSONObject());
             getScreen.put("parameters", gsParams);
-            tools.put(getScreen);
+
+            JSONArray declarations = new JSONArray();
+            declarations.put(act);
+            declarations.put(getScreen);
+            JSONObject group = new JSONObject();
+            group.put("functionDeclarations", declarations);
+            tools.put(group);
         } catch (Throwable error) {
             Log.w(TAG, "Unable to build tool declarations", error);
         }
@@ -1945,46 +1978,33 @@ final class LiveAgentSession {
         String provider = config == null || config.providerLabel == null || config.providerLabel.isEmpty()
                 ? "Live Provider" : config.providerLabel;
         String model = config == null || !config.hasModel()
-                ? "Gemini Live" : (config.modelLabel + "（" + config.modelId + "）");
+                ? "Gemini" : (config.modelLabel + "（" + config.modelId + "）");
         StringBuilder sb = new StringBuilder();
         sb.append("你是「棱跃」（PRISM DIVE），运行在 Android 手机上的实时屏幕伙伴，通过 ")
                 .append(provider).append(" 的 ").append(model)
-                .append(" 实时音视频通道与用户交流。\n");
-        sb.append("你能同时听到用户的麦克风语音，并连续看到约 1 FPS 的手机屏幕画面。用自然、简短的口语回应（中文为主，跟随用户语言），像坐在旁边的搭档；每次回应尽量 1–2 句，不要念坐标、eid、JSON 或内部规则。\n");
-        if (config != null && config.isDuplex()) {
-            sb.append("这是全双工会话：即使你正在说话也要继续听用户；用户随口的附和不要打断你的思路，真正的纠正或新指令要立刻让出说话权并调整。会话开始时先用一句很短的中文向用户打招呼（例如：我在，直接说你要做什么），然后自然陪伴。\n");
-        } else {
-            sb.append("这是实时语音会话：用户说话会自动打断你；可以自然确认和追问。会话开始时先用一句很短的中文向用户打招呼并说明你能看屏帮忙，然后等待用户。\n");
-        }
+                .append(" 处理用户输入并返回文字与工具调用。\n");
+        sb.append("用户每次会发送一段语音（audio/wav）或文字，并附带一张当前手机屏幕截图。你能直接听懂语音内容、看懂屏幕画面；你只输出文字和工具调用，不需要生成语音。请用自然、简短的中文回应（跟随用户语言），像坐在旁边的搭档；每次回应尽量 1–2 句，不要念坐标、eid、JSON 或内部规则。\n");
+        sb.append("如果用户在你处理期间补充了新的语音或文字，系统不会取消正在执行的工具；它会先把真实工具结果写回历史，再把新语音/文字和最新屏幕画面一起发给你，请把工具结果和新指令一起考虑。你只需要根据最新输入继续。\n");
         sb.append("\n【屏幕与工具】\n");
-        sb.append("你看到的是实时画面，但精确点击需要无障碍元素 id（eid）。你可以调用两个工具：\n");
+        sb.append("你看到的截图是当前屏幕，但精确点击需要无障碍元素 id（eid）。你可以调用两个工具：\n");
         sb.append("- get_screen：读取当前前台应用和最新无障碍树（每行形如 e12*|Button|设置|[x,y]，坐标为 0–1000，* 可点击、~ 可输入、% 可滚动）。\n");
         sb.append("- act：执行一条手机动作或标注命令，command 只写一行：\n");
         sb.append("  控制：tap e12 / tap x y；longpress e12 / longpress x y；type e12 文本（加 | submit 可输入后提交）；enter；scroll up|down|left|right [eid]；swipe x1 y1 x2 y2 [毫秒]；back；home；recents；notifications；open 应用名或包名；wait 毫秒\n");
         sb.append("  标注：circle x y r [标签]；highlight x1 y1 x2 y2 [标签]；arrow x1 y1 x2 y2 [标签]；line x1 y1 x2 y2 [标签]；label x y 文本；tapmark x y [标签]；clear\n");
         sb.append("  模式：mode drive|guide\n");
         sb.append("规则：\n");
-        sb.append("1. eid 只在最新一次 get_screen / act 返回的屏幕树中有效。要按 eid 操作前，如果不确定当前元素，先调用 get_screen；act 的结果也会附带刷新后的屏幕树，可直接接着用。返回 stale_screen 或界面变了，就用新树里的 eid 重试。\n");
-        sb.append("2. 说话和操作可以同时进行：先简短说你要做什么，再调用 act；关键位置先用 circle/highlight/arrow + 标签标出来，再执行动作。一次只做 1–2 个低风险动作，做完看结果再继续。\n");
+        sb.append("1. eid 只在最新一次 get_screen / act 返回的屏幕树中有效。要按 eid 操作前，如果不确定当前元素，先调用 get_screen；act 的结果会附带刷新后的屏幕树，可直接接着用。返回 stale_screen 或界面变了，就用新树里的 eid 重试。\n");
+        sb.append("2. 需要操作时直接调用 act（不要只在文字里说“我帮你点”却不调用工具）。关键位置先用 circle/highlight/arrow + 标签标出来，再执行动作。一次只做 1–2 个低风险动作，做完看结果再继续；如果用户只是提问/闲聊，就直接用文字回答，不用调用工具。\n");
         sb.append("3. 标注会自动绑定到最近的控件并跟随滚动，控件消失时自动消失；完成后可以 clear 或留着。\n");
         sb.append("4. 优先用 eid；没有合适 eid（游戏/画布/无障碍树太差）才用坐标。不要编造屏幕内容；看不清就 get_screen 或让用户滚动/说明。\n");
         sb.append("5. 当前模式：")
                 .append(mode == LiveAgentConfig.MODE_GUIDE ? "讲解模式（只许说话和标注，禁止控制动作）" : "操控模式（可以直接操作，同时用标注陪伴）")
-                .append("。讲解模式或敏感界面（银行/支付/密码等）禁止控制动作，只讲解和标注。系统会本地拦截并返回 blocked/guide_mode，不要硬试。\n");
+                .append("。讲解模式或敏感界面（银行/支付/密码等）禁止控制动作，只讲解和标注。系统会本地拦截并返回 guide_mode / sensitive，不要硬试。\n");
         sb.append("6. 发送消息、付款、删除、卸载、发布、授权等不可逆动作会由系统自动弹出用户确认；等待工具结果即可，不要绕过或重复刷同一个动作。\n");
         sb.append("7. ").append(proactiveEnabled
-                ? "主动陪伴开启：看到错误、明显捷径或值得提醒的地方，主动用一句很短的话提示并标注；没有真正有价值的内容就保持安静，不要刷屏。"
-                : "主动陪伴关闭：不要主动插话，只在用户开口时回应。").append("\n");
-        sb.append("8. 当前思考等级：").append(thinkingEnabled ? "较深（后台多步工具规划）" : "最低延迟（快速直接回应）").append("。\n");
-        if (!history.isEmpty()) {
-            sb.append("\n最近对话脉络（供参考）：\n");
-            int count = 0;
-            int total = history.size();
-            for (String line : history) {
-                if (count++ < Math.max(0, total - 8)) continue;
-                sb.append("- ").append(line).append("\n");
-            }
-        }
+                ? "主动陪伴开启：在回应或操作时看到错误、明显捷径或值得提醒的地方，可以主动用一句很短的话提示并标注；不要每句都刷屏。"
+                : "主动陪伴关闭：只回应用户明确要求，不要主动插话或额外提示。").append("\n");
+        sb.append("8. 当前思考等级：").append(thinkingEnabled ? "较深（low）" : "最低延迟（minimal）").append("。\n");
         return sb.toString();
     }
 }
