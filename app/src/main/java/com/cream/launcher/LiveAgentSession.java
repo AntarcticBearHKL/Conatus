@@ -1200,8 +1200,17 @@ final class LiveAgentSession {
     private void handleForegroundPackage(String pkg) {
         if (!active || pkg == null) return;
         String name = pkg.trim();
-        if (name.isEmpty() || name.equals(app.getPackageName())
-                || "com.android.systemui".equals(name) || "android".equals(name)) {
+        if (name.isEmpty() || "com.android.systemui".equals(name) || "android".equals(name)) {
+            return;
+        }
+        if (name.equals(app.getPackageName())) {
+            if (MainActivity.isHomeVisible() && !name.equals(foregroundPackage)) {
+                foregroundPackage = name;
+                lastContextApp = "棱跃桌面";
+                lastPresentedHash = "";
+                LiveAnnotationOverlay.clear();
+                notifyHudOnly();
+            }
             return;
         }
         if (!name.equals(foregroundPackage)) {
@@ -1402,7 +1411,8 @@ final class LiveAgentSession {
         CreamAccessibilityService.Snapshot snapshot = service.snapshot(120);
         if (snapshot == null || snapshot.hidden) return errorJson("no_window", "当前没有可读取的窗口");
         String pkg = snapshot.packageName == null ? "" : snapshot.packageName;
-        if (pkg.equals(app.getPackageName())) {
+        boolean ownHome = pkg.equals(app.getPackageName()) && MainActivity.isHomeVisible();
+        if (pkg.equals(app.getPackageName()) && !ownHome) {
             return errorJson("own_ui", "当前是棱跃自己的界面，不能操作");
         }
         if ("com.android.systemui".equals(pkg) || "android".equals(pkg)) {
@@ -1441,7 +1451,8 @@ final class LiveAgentSession {
             snapshot = service.snapshot(120);
             if (snapshot == null || snapshot.hidden) return errorJson("no_window", "当前没有可读取的窗口");
             pkg = snapshot.packageName == null ? "" : snapshot.packageName;
-            if (pkg.equals(app.getPackageName())) return errorJson("own_ui", "当前是棱跃自己的界面，不能操作");
+            ownHome = pkg.equals(app.getPackageName()) && MainActivity.isHomeVisible();
+            if (pkg.equals(app.getPackageName()) && !ownHome) return errorJson("own_ui", "当前是棱跃自己的界面，不能操作");
             if (LiveSafety.isSensitivePackage(pkg)) return errorJson("sensitive", "敏感界面 · 仅陪伴不操作");
             hash = String.valueOf(snapshot.outlineHash);
             if (usesEid && (lastPresentedHash == null || !lastPresentedHash.equals(hash))) {

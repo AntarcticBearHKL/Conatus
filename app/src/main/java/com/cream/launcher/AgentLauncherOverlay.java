@@ -24,10 +24,10 @@ import android.widget.ImageView;
 
 /**
  * Global floating bubble shown over other apps through the accessibility
- * overlay window. It is draggable along the screen and a tap summons the agent
- * conversation on top of whatever app is currently open. The bubble stays
- * hidden while Cream Launcher (including the summoned conversation) is in the
- * foreground and while the lock screen is showing.
+ * overlay window. It is draggable along the screen and a tap starts the live
+ * session on top of whatever app is currently open, including the launcher's
+ * home surface. The bubble stays hidden over full-screen PRISM DIVE pages, the
+ * summoned conversation and the lock screen.
  */
 final class AgentLauncherOverlay {
     private static final String TAG = "CreamAgentBubble";
@@ -135,9 +135,28 @@ final class AgentLauncherOverlay {
         }
     }
 
+    private static boolean isOwnHomeForeground() {
+        if (service == null) return false;
+        return MainActivity.isHomeVisible()
+                && !AgentOverlayActivity.isShowing()
+                && !LiveStartActivity.isShowing()
+                && !ProviderSettingsActivity.isShowing();
+    }
+
     private static void handleForeground(String pkg) {
         if (service == null || wm == null) return;
         if (pkg.equals(service.getPackageName())) {
+            // The launcher home surface allows the floating live bubble; other own
+            // screens (quick chat, key dialog, provider settings, full pages) hide it.
+            if (isOwnHomeForeground()) {
+                lastForeignPackage = pkg;
+                if (isLocked(service)) {
+                    hide();
+                    return;
+                }
+                show();
+                return;
+            }
             // Adding our own accessibility overlay also produces window events
             // tagged with our package. Only hide when our real UI (launcher or
             // the summoned conversation) is actually the active window; during
@@ -187,8 +206,12 @@ final class AgentLauncherOverlay {
             }
         } catch (Throwable ignored) {
         }
-        if (pkg == null || pkg.isEmpty() || pkg.equals(service.getPackageName())
+        if (pkg == null || pkg.isEmpty()
                 || "com.android.systemui".equals(pkg) || "android".equals(pkg)) {
+            hide();
+            return;
+        }
+        if (pkg.equals(service.getPackageName()) && !isOwnHomeForeground()) {
             hide();
             return;
         }

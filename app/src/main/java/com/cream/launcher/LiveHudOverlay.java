@@ -36,8 +36,9 @@ import java.util.Collections;
  * service so it can sit above any third-party app. While collapsed it is a
  * draggable pill with a persistent STOP; tapping it opens the companion panel
  * with live subtitles, mode chips, mic control, text input, approvals and the
- * real-time model state. It hides on PRISM DIVE's own UI, the lock screen and
- * system overlays, and restores itself when the user returns to an app.
+ * real-time model state. It also stays available over the launcher home
+ * surface, while hiding on full-screen PRISM DIVE pages, the lock screen and
+ * system overlays. It restores itself when the user returns to an app or home.
  */
 final class LiveHudOverlay {
     private static final String TAG = "PrismLiveHud";
@@ -261,9 +262,16 @@ final class LiveHudOverlay {
         else main.post(() -> handleForeground(pkg));
     }
 
+    /** True only for own full-screen UI that should hide/pause the HUD (home is allowed). */
     private static boolean isOwnRealUiForeground() {
-        return MainActivity.isShowing() || AgentOverlayActivity.isShowing()
-                || LiveStartActivity.isShowing() || ProviderSettingsActivity.isShowing();
+        if (AgentOverlayActivity.isShowing() || LiveStartActivity.isShowing()
+                || ProviderSettingsActivity.isShowing()) return true;
+        return MainActivity.isShowing() && !MainActivity.isHomeVisible();
+    }
+
+    private static boolean isOwnHomeForeground() {
+        return MainActivity.isHomeVisible() && !AgentOverlayActivity.isShowing()
+                && !LiveStartActivity.isShowing() && !ProviderSettingsActivity.isShowing();
     }
 
     private static void refreshMetrics() {
@@ -277,10 +285,21 @@ final class LiveHudOverlay {
         refreshMetrics();
         if (pkg.equals(service.getPackageName())) {
             // Our own overlay windows (including the focusable expanded panel) also
-            // emit package events. Only a real resumed PRISM DIVE activity means
-            // the user actually left the underlying app.
+            // emit package events. Home is a valid live surface; other own screens pause.
             if (isOwnRealUiForeground()) {
                 onOwnUiForeground();
+            } else if (isOwnHomeForeground()) {
+                lastForeignPackage = pkg;
+                if (!LiveAgentSession.isSessionActive()) return;
+                if (isLocked(service)) {
+                    hideForLock();
+                    return;
+                }
+                if (!attached) return;
+                lockedHidden = false;
+                overlayVisible = true;
+                notifyOwnUi(false);
+                showCurrentOverlay();
             } else if (LiveAgentSession.isSessionActive()) {
                 main.removeCallbacks(ownRecheckRunnable);
                 main.postDelayed(ownRecheckRunnable, 280L);
@@ -328,6 +347,15 @@ final class LiveHudOverlay {
         }
         String active = activeRootPackage();
         if (active.equals(service.getPackageName())) {
+            if (isOwnHomeForeground()) {
+                lastForeignPackage = active;
+                if (!attached) return;
+                lockedHidden = false;
+                overlayVisible = true;
+                notifyOwnUi(false);
+                if (!capsuleAdded && !panelAdded) showCurrentOverlay();
+                return;
+            }
             // A focusable HUD panel can become the accessibility active window while
             // the app underneath is still what the user is looking at. Keep the HUD.
             if (overlayVisible) return;
@@ -343,6 +371,30 @@ final class LiveHudOverlay {
         overlayVisible = true;
         notifyOwnUi(false);
         showCurrentOverlay();
+    }
+
+    /** Called when the launcher home/internal page/home-task state changes. */
+    static void onOwnHomeStateChanged() {
+        main.post(() -> {
+            if (service == null || wm == null) return;
+            if (!LiveAgentSession.isSessionActive()) return;
+            if (isLocked(service)) {
+                hideForLock();
+                return;
+            }
+            if (isOwnRealUiForeground()) {
+                onOwnUiForeground();
+                return;
+            }
+            if (isOwnHomeForeground()) {
+                lockedHidden = false;
+                overlayVisible = true;
+                notifyOwnUi(false);
+                showCurrentOverlay();
+            } else {
+                refreshFromActiveWindow();
+            }
+        });
     }
 
     private static void refresh() {

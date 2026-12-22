@@ -1085,8 +1085,10 @@ public final class CreamAccessibilityService extends AccessibilityService {
      */
     @Nullable
     private AccessibilityWindowInfo targetAppWindow() {
-        if (MainActivity.isShowing() || AgentOverlayActivity.isShowing()
-                || LiveStartActivity.isShowing() || ProviderSettingsActivity.isShowing()) {
+        boolean homeVisible = MainActivity.isHomeVisible();
+        if (AgentOverlayActivity.isShowing() || LiveStartActivity.isShowing()
+                || ProviderSettingsActivity.isShowing()
+                || (MainActivity.isShowing() && !homeVisible)) {
             return null;
         }
         String self = getPackageName();
@@ -1110,7 +1112,11 @@ public final class CreamAccessibilityService extends AccessibilityService {
                     pkg = root.getPackageName();
                 } catch (Throwable ignored) {
                 }
-                if (pkg == null || self.contentEquals(pkg)) continue;
+                if (pkg == null) continue;
+                boolean ownPackage = self.contentEquals(pkg);
+                // The launcher home is a valid live target: capture its own application
+                // window (which excludes accessibility-overlay HUD/annotations).
+                if (ownPackage && !homeVisible) continue;
                 int score = (window.isActive() ? 4 : 0) + (window.isFocused() ? 2 : 0);
                 if (score > bestScore) {
                     bestScore = score;

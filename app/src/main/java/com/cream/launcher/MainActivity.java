@@ -438,6 +438,17 @@ public class MainActivity extends Activity implements LifecycleOwner {
         return activity != null && activity.activityResumed;
     }
 
+    /** True while the main home surface (not a full-screen/internal page/task/sheet) is in front. */
+    static boolean isHomeVisible() {
+        MainActivity activity = current();
+        if (activity == null || !activity.activityResumed) return false;
+        if (activity.toolsOpen || activity.surfaceFullOpen || activity.openTask != null
+                || activity.internalPageOpen) return false;
+        if (activity.detailSheet != null && activity.detailSheet.isShowing()) return false;
+        if (activity.root != null && activity.root.getProgress() > 0.01f) return false;
+        return true;
+    }
+
     @Nullable
     AgentHost agentHost() {
         return agentHost;
@@ -527,6 +538,15 @@ public class MainActivity extends Activity implements LifecycleOwner {
             controller.show(WindowInsetsCompat.Type.statusBars());
         }
         window.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+        // The launcher home is also a valid surface for the floating live bubble/HUD.
+        try {
+            LiveHudOverlay.onOwnHomeStateChanged();
+        } catch (Throwable ignored) {
+        }
+        try {
+            AgentLauncherOverlay.onOwnUiHidden();
+        } catch (Throwable ignored) {
+        }
     }
 
     private void applyInsetsAndSystemBars() {
