@@ -36,7 +36,7 @@ Nothing Phone (4b) 上的 Agent-native 桌面。
     - **全局模型调用**：Agent 对话（`AgentRun` / `AgentChatController`）、通知分析（`NotificationAnalyzer`）、照片分析（`PhotoAnalyzer`）、主动层规划（`ProactiveEngine`）读取 `ProviderStore` 的 LLM Provider 启用项；首页语音 mic（`VoiceInput`）读取 AR Provider 启用项，均经 `ProviderClient` 调用，不再使用写死的 OpenCode Go endpoint / `agent_api_key` / `mimo-v2.6-flash`。未配置可用 AR Provider 时点击 mic 只提示「未配置 AR Provider，请先在 设置 → AR Provider 中配置」，不录音。悬浮窗 Live 通过 `LiveAgentConfig` 只读取 **Live Provider**（`live_state_json`），与普通 LLM / AR 完全隔离
     - 报告 / 回复不再放在抽屉里，只在首页时间流中查看
     - 抽屉与顶部模糊直接采样首页议程列表快照并做高斯模糊（`DrawerBlurView` 的 `RenderEffect`），没有弥散渐变
-- **全局悬浮球（实时接管 / 快捷对话）**：无障碍服务（`CreamAccessibilityService`）在其他应用前台时通过 `TYPE_ACCESSIBILITY_OVERLAY` 显示可拖动圆形悬浮球（`AgentLauncherOverlay`，右侧约 55% 高度，松手吸附最近屏幕边缘）。**点击悬浮球直接开始 PRISM DIVE Live 实时接管**（不弹系统录屏确认、不出现选择器，直接看屏并在任意 App 上方出现可拖动的实时胶囊 HUD）；**长按悬浮球保留原来的快捷对话浮层**（`AgentOverlayActivity`，非全屏圆角卡片，四周留边、背景变暗、自动聚焦输入框）。悬浮球在 PRISM DIVE 桌面自身、实时接管进行中与锁屏时隐藏，回到其他应用时自动重新出现。
+- **全局悬浮球（实时接管 / 快捷对话）**：无障碍服务（`CreamAccessibilityService`）在其他应用或棱跃首页桌面前台时通过 `TYPE_ACCESSIBILITY_OVERLAY` 显示可拖动圆形悬浮球（`AgentLauncherOverlay`，右侧约 55% 高度，松手吸附最近屏幕边缘）。**点击悬浮球直接开始 PRISM DIVE Live 实时接管**（不弹系统录屏确认、不出现选择器，直接看屏并在任意 App 上方出现可拖动的实时胶囊 HUD）；**长按悬浮球保留原来的快捷对话浮层**（`AgentOverlayActivity`，非全屏圆角卡片，四周留边、背景变暗、自动聚焦输入框）。悬浮球在 **PRISM DIVE 首页桌面（主议程页）同样保留**，无需先切到别的 App，直接从首页也能点悬浮球开始实时接管或长按快捷对话；仅在实时接管进行中、PRISM DIVE 的全屏/内部页面（应用索引、会话页、Provider 设置等）、快捷对话层与锁屏时隐藏，回到其他应用或首页后自动重新出现。
 
 ## 实时接管（PRISM DIVE Live）
 
@@ -53,7 +53,7 @@ Nothing Phone (4b) 上的 Agent-native 桌面。
   - `act`：单行命令（沿用 `LiveDsl` 解析）：控制 `tap/longpress/type/enter/scroll/swipe/back/home/recents/notifications/open/wait`；标注 `circle/highlight/arrow/line/label/tapmark/clear`；模式 `mode drive|guide`。
   - `act` 的结果附带刷新后的屏幕树；用旧 eid 而界面已变时返回 `stale_screen` + 最新树让模型立即重试。工具调用在独立 `prism-live-tools` 线程按顺序执行。
   - 讲解模式（guide）与敏感界面（银行/支付/密码）在本地拒绝控制命令，只允许文字和标注；不可逆动作（发送/付款/删除/卸载/发布/授权等）由 `LiveSafety` 本地弹出 HUD 确认条（25 秒超时），确认后才执行；人类触摸屏幕会取消待确认审批并使等待中的工具动作失效。
-- **启动流程**：点悬浮球 → `LiveStartActivity`（缺 Key 时弹出 Live Provider Key 对话框并写回 Live Provider 默认 Google/Gemini Helium 状态；正常启动为透明无内容 Activity）→ 仅缺麦克风权限时才询问（拒绝则只保留文字输入与屏幕操作）→ `LiveSessionService`（`specialUse|microphone` 前台服务 + 屏幕常亮）→ `LiveAgentSession` 启动本地 VAD、本地截图节拍、`LiveTextClient`，不发送开场问候请求 → 悬浮球变成实时胶囊 HUD。缺配置或模型不合法时 HUD 直接显示配置错误；切换模型/Key 下一轮生效（若请求进行中会用新配置重试当前历史）。
+- **启动流程**：点悬浮球 → `LiveStartActivity`（缺 Key 时弹出 Live Provider Key 对话框并写回 Live Provider 默认 Google/Gemini Helium 状态；正常启动为透明无内容 Activity）→ 仅缺麦克风权限时才询问（拒绝则只保留文字输入与屏幕操作）→ `LiveSessionService`（`specialUse|microphone` 前台服务 + 屏幕常亮）→ `LiveAgentSession` 启动本地 VAD、本地截图节拍、`LiveTextClient`，不发送开场问候请求 → 悬浮球变成实时胶囊 HUD。实时接管期间 HUD 胶囊在任意 App **以及棱跃首页桌面**上方都保持显示，回到首页不会隐藏或暂停，可直接在首页继续语音/文字操作；只有进入棱跃内部设置页/全屏页、快捷对话或锁屏时才暂停隐藏，返回首页或其他应用后恢复。缺配置或模型不合法时 HUD 直接显示配置错误；切换模型/Key 下一轮生效（若请求进行中会用新配置重试当前历史）。
 - **HUD 面板**：状态点 + 状态标签（正在听你说 / 正在思考 / 正在操作 / 等你确认 / 已暂停 / 待配置 / 连接异常）+ 模型与链路状态（`本地 VAD · 待命` / `请求中` / `上轮 x.xs`）+ 当前界面 / 画面年龄 / 节点数；chips：操控/讲解、思考 ON/OFF、注释 ON/OFF、主动陪伴 ON/OFF；用户输入（语音显示时长 / 文字内容）、棱跃文字回复、语音收音状态、当前动作结果；风险审批条；文本输入 + 发送；语音开关、取消当前、填写 Key、结束实时。胶囊/面板尺寸、放大动画、无点击音效与面板高度上限保持不变。
 - **屏幕常亮**：实时接管整个会话期间不让屏幕自动息屏——`LiveSessionService` 持有 `SCREEN_BRIGHT_WAKE_LOCK`（`PrismDive:live-screen`），同时 HUD 胶囊/面板窗口带 `FLAG_KEEP_SCREEN_ON`；结束实时、切换失败或服务销毁时立即释放。手动按电源键锁屏会暂停本地 VAD 与截图并释放常亮。
 - **人类优先**：HUD 胶囊常驻 STOP、通知栏「停止」动作、面板「取消当前」取消当前生成并清空队列；无障碍 `TYPE_TOUCH_INTERACTION_START` 检测到用户直接接管时取消待确认审批并使等待中的工具动作失效。
