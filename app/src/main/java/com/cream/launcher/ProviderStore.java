@@ -480,18 +480,14 @@ final class ProviderStore {
     private static JSONObject defaultLiveState(String key) throws Exception {
         final String base = "https://generativelanguage.googleapis.com/v1beta";
         JSONArray models = new JSONArray();
-        models.put(geminiModel("gemini-4-hydrogen", "Gemini 4 Hydrogen", "1M", "64k",
-            new String[]{"tools", "vision", "reasoning"}, 1.50, 7.50, 0.075,
-            "low / medium / high / xhigh", true, base));
-        models.put(geminiModel("gemini-4-neon", "Gemini 4 Neon", "1M", "64k",
-            new String[]{"tools", "vision", "reasoning"}, 3.00, 15.00, 0.15,
-            "low / medium / high / xhigh", false, base));
-        models.put(geminiModel("gemini-4-carbon", "Gemini 4 Carbon", "1M", "64k",
-            new String[]{"tools", "vision", "reasoning"}, 4.00, 20.00, 0.20,
-            "low / medium / high / xhigh", false, base));
-        models.put(geminiModel("gemini-3.5-flash", "Gemini 3.5 Flash", "1M", "64k",
-            new String[]{"tools", "vision", "reasoning"}, 1.50, 9.00, -1d,
-            "minimal / low / medium / high", false, base));
+        models.put(geminiModel("gemini-live-1", "Gemini Live 1", "131k", "65k",
+            new String[]{"tools", "vision", "audio", "reasoning"}, 3.00, 12.00, 0.0375,
+            "minimal / low / medium / high", true, base));
+        JSONObject duplex = geminiModel("gemini-live-duplex-1", "Gemini Live Duplex 1", "", "",
+            new String[]{"tools", "vision", "audio", "reasoning"}, 0d, 0d, -1d,
+            "low / medium / high", false, base);
+        duplex.put("priceUnknown", true);
+        models.put(duplex);
 
         String value = key == null ? "" : key.trim();
         JSONObject provider = new JSONObject();
@@ -501,7 +497,7 @@ final class ProviderStore {
         provider.put("custom", false);
         provider.put("name", "Google");
         provider.put("initials", "GO");
-        provider.put("desc", "Gemini 系列 · 原生多模态（AI Studio）");
+        provider.put("desc", "Gemini Live 实时音视频双工（Google AI Studio）");
         provider.put("protocol", "google-generative");
         provider.put("protocols", new JSONArray().put("google-generative"));
         provider.put("baseUrl", base);
@@ -534,7 +530,7 @@ final class ProviderStore {
         provider.put("reasoningEffort", "");
         provider.put("timeout", 300);
         provider.put("retries", 3);
-        provider.put("_activeModelId", "gemini-4-hydrogen");
+        provider.put("_activeModelId", "gemini-live-1");
 
         JSONObject state = new JSONObject();
         state.put("v", 1);

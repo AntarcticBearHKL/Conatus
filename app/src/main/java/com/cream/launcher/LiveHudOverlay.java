@@ -144,7 +144,6 @@ final class LiveHudOverlay {
         refreshPending = false;
         main.post(() -> {
             removeAllWindows();
-            LiveThoughtOverlay.setVisible(false);
             overlayVisible = false;
             panelExpanded = false;
             service = null;
@@ -248,7 +247,6 @@ final class LiveHudOverlay {
             overlayVisible = true;
             notifyOwnUi(false);
             LiveAnnotationOverlay.setVisible(true);
-            LiveThoughtOverlay.setVisible(true);
             panelExpanded = true;
             showPanel();
             LiveAgentSession.onHudPanelChanged(true);
@@ -371,7 +369,6 @@ final class LiveHudOverlay {
             overlayVisible = true;
             notifyOwnUi(false);
             LiveAnnotationOverlay.setVisible(true);
-            LiveThoughtOverlay.setVisible(true);
             showCurrentOverlay();
         }, 220L);
     }
@@ -394,7 +391,6 @@ final class LiveHudOverlay {
             lockedHidden = isLocked(service);
             if (lockedHidden) {
                 LiveAnnotationOverlay.setVisible(false);
-                LiveThoughtOverlay.setVisible(false);
                 return;
             }
             // The invisible launch activity just closed; prefer the remembered app if the
@@ -408,7 +404,6 @@ final class LiveHudOverlay {
             overlayVisible = true;
             notifyOwnUi(false);
             LiveAnnotationOverlay.setVisible(true);
-            LiveThoughtOverlay.setVisible(true);
             showCurrentOverlay();
             // Re-check after the transition settles.
             main.removeCallbacks(ownRecheckRunnable);
@@ -424,8 +419,6 @@ final class LiveHudOverlay {
             hideAllOverlays();
             LiveAnnotationOverlay.clear();
             LiveAnnotationOverlay.setVisible(false);
-            LiveThoughtOverlay.clear();
-            LiveThoughtOverlay.setVisible(false);
             ownUiNotified = false;
             AgentLauncherOverlay.onOwnUiHidden();
         });
@@ -458,7 +451,6 @@ final class LiveHudOverlay {
         panelExpanded = false;
         overlayVisible = false;
         LiveAnnotationOverlay.setVisible(false);
-        LiveThoughtOverlay.setVisible(false);
     }
 
     private static void showCurrentOverlay() {
@@ -534,7 +526,6 @@ final class LiveHudOverlay {
         }
         refreshStateNow();
         LiveAnnotationOverlay.setVisible(true);
-        LiveThoughtOverlay.setVisible(true);
     }
 
     private static View buildCapsule() {
@@ -739,7 +730,6 @@ final class LiveHudOverlay {
             applyGestureExclusion(panel);
         });
         LiveAnnotationOverlay.setVisible(true);
-        LiveThoughtOverlay.setVisible(true);
     }
 
     private static void applyPanelHeightCap() {
@@ -822,7 +812,7 @@ final class LiveHudOverlay {
             View tts = root.findViewById(R.id.live_chip_tts);
             if (tts != null) tts.setOnClickListener(v -> {
                 LiveAgentSession s = LiveAgentSession.current();
-                if (s != null) s.toggleTts();
+                if (s != null) s.toggleSpeaker();
             });
             View thinking = root.findViewById(R.id.live_chip_thinking);
             if (thinking != null) thinking.setOnClickListener(v -> {
@@ -897,7 +887,7 @@ final class LiveHudOverlay {
 
     private static String presetAt(int index) {
         String[] presets = service == null
-                ? LiveAgentConfig.PRESET_MODEL_IDS
+                ? LiveAgentConfig.GOOGLE_PRESET_MODEL_IDS
                 : LiveAgentConfig.presetModelIds(service);
         if (presets == null || presets.length == 0) return "";
         return presets[Math.max(0, Math.min(index, presets.length - 1))];
@@ -927,10 +917,7 @@ final class LiveHudOverlay {
             }
             TextView hint = panel.findViewById(R.id.live_model_picker_hint);
             if (hint != null) {
-                LiveAgentConfig.Config cfg = LiveAgentConfig.resolve(service);
-                hint.setText(cfg.isGoogle()
-                        ? "切换后下一轮生效；模型来自 设置 → Live Provider（Google Gemini）"
-                        : "切换后下一轮生效；模型来自 设置 → Live Provider");
+                hint.setText("切换模型会重连 Gemini Live 会话；模型来自 设置 → Live Provider（Google AI Studio）");
                 hint.setTextColor(service.getColor(R.color.muted));
             }
             refreshModelPickerState();
@@ -1131,8 +1118,8 @@ final class LiveHudOverlay {
                 session.isAnnotationsEnabled() ? "注释 ON" : "注释 OFF");
         styleChip(panel, R.id.live_chip_proactive, session.isProactiveEnabled(), false,
                 session.isProactiveEnabled() ? "主动陪伴 ON" : "主动陪伴 OFF");
-        styleChip(panel, R.id.live_chip_tts, session.isTtsEnabled(), false,
-                session.isTtsEnabled() ? "语音回复 ON" : "语音 OFF");
+        styleChip(panel, R.id.live_chip_tts, session.isSpeakerEnabled(), false,
+                session.isSpeakerEnabled() ? "语音播放 ON" : "语音播放 OFF");
         styleChip(panel, R.id.live_chip_thinking, session.isThinkingEnabled(), false,
                 session.isThinkingEnabled() ? "思考 ON" : "思考 OFF");
 

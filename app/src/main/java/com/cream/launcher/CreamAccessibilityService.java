@@ -93,7 +93,6 @@ public final class CreamAccessibilityService extends AccessibilityService {
         }
         AgentControlOverlay.attach(this);
         LiveAnnotationOverlay.attach(this);
-        LiveThoughtOverlay.attach(this);
         AgentLauncherOverlay.attach(this);
         LiveHudOverlay.attach(this);
         LiveAgentSession.onAccessibilityConnected();
@@ -177,7 +176,6 @@ public final class CreamAccessibilityService extends AccessibilityService {
         AgentControlOverlay.detach();
         LiveHudOverlay.detach();
         LiveAnnotationOverlay.detach();
-        LiveThoughtOverlay.detach();
         AgentLauncherOverlay.detach();
         try {
             LiveAgentSession.onAccessibilityDisconnected(getApplicationContext());
@@ -192,7 +190,6 @@ public final class CreamAccessibilityService extends AccessibilityService {
         AgentControlOverlay.detach();
         LiveHudOverlay.detach();
         LiveAnnotationOverlay.detach();
-        LiveThoughtOverlay.detach();
         AgentLauncherOverlay.detach();
         if (instance == this) instance = null;
         super.onDestroy();

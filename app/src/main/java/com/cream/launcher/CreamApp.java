@@ -8,7 +8,6 @@ public final class CreamApp extends Application {
         super.onCreate();
         Fonts.init(this);
         ProviderStore.init(this);
-        LiveVoiceEngine.recoverStaleBeepMute(this);
         PhotoLibrary.get(this).start();
     }
 }

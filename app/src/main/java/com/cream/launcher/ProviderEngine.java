@@ -292,6 +292,102 @@ final class ProviderEngine {
                 metaProto[0], metaBase[0], startedAt, missingKey, null);
         }
 
+        // Live Provider (Gemini Live realtime AV models) uses the Live Interactions API,
+        // not generateContent. Verify key + model availability through the models endpoint.
+        if (ProviderStore.MODE_LIVE.equals(ProviderStore.normalizeMode(mode))
+                && "google-generative".equals(cfg.protocol)
+                && cfg.modelId != null
+                && cfg.modelId.trim().toLowerCase(Locale.ROOT).startsWith("gemini-live")) {
+            long t0 = System.currentTimeMillis();
+            String url = ProviderClient.trimBase(cfg.baseURL) + "/models/" + cfg.modelId.trim();
+            int httpStatus = 0;
+            String httpBody = "";
+            String failure = null;
+            java.net.HttpURLConnection conn = null;
+            try {
+                conn = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
+                conn.setRequestMethod("GET");
+                conn.setConnectTimeout(12000);
+                conn.setReadTimeout(15000);
+                conn.setRequestProperty("x-goog-api-key", key);
+                conn.setRequestProperty("User-Agent", "PRISM-DIVE/2.0 (Android; Live test)");
+                httpStatus = conn.getResponseCode();
+                java.io.InputStream stream = httpStatus >= 200 && httpStatus < 300
+                        ? conn.getInputStream() : conn.getErrorStream();
+                if (stream != null) {
+                    java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream();
+                    byte[] chunk = new byte[4096];
+                    int n;
+                    while ((n = stream.read(chunk)) > 0 && buffer.size() < 8192) buffer.write(chunk, 0, n);
+                    stream.close();
+                    httpBody = buffer.toString("UTF-8");
+                }
+            } catch (Throwable error) {
+                failure = error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage();
+            } finally {
+                if (conn != null) {
+                    try {
+                        conn.disconnect();
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+            long dur = Math.max(0L, System.currentTimeMillis() - t0);
+            JSONObject liveRaw = new JSONObject();
+            try {
+                raw.put("live", liveRaw);
+                liveRaw.put("model", cfg.modelId);
+                liveRaw.put("httpStatus", httpStatus);
+                if (!httpBody.isEmpty() && httpStatus >= 200 && httpStatus < 300) {
+                    JSONObject info = new JSONObject(httpBody);
+                    liveRaw.put("displayName", info.optString("displayName", ""));
+                }
+            } catch (Throwable ignored) {
+            }
+            if (failure != null || httpStatus <= 0) {
+                String message = "无法连接 Gemini API" + (failure == null ? "" : "：" + failure);
+                ProviderClient.Error err = ProviderClient.error("endpoint_failed", httpStatus, message, false);
+                steps.put(makeStep("auth", "skip", null, message, null));
+                steps.put(makeStep("model", "fail", dur, message, "endpoint_failed"));
+                skipRemaining(steps, planned, 3);
+                return finalizeTest(false, steps, raw, streamMetrics, cfg, fProviderId, fProviderName,
+                        fModelId, fModelName, metaProto[0], metaBase[0], startedAt, err, steps.optJSONObject(2));
+            }
+            if (httpStatus == 401 || httpStatus == 403) {
+                ProviderClient.Error err = ProviderClient.error("auth_invalid", httpStatus,
+                        "Gemini 鉴权失败（HTTP " + httpStatus + "）", false);
+                steps.put(makeStep("auth", "fail", dur, err.message, err.code));
+                steps.put(makeStep("model", "skip", null, "未执行", null));
+                skipRemaining(steps, planned, 3);
+                return finalizeTest(false, steps, raw, streamMetrics, cfg, fProviderId, fProviderName,
+                        fModelId, fModelName, metaProto[0], metaBase[0], startedAt, err, steps.optJSONObject(1));
+            }
+            if (httpStatus == 404) {
+                ProviderClient.Error err = ProviderClient.error("model_not_found", httpStatus,
+                        "Gemini Live 模型不存在或当前 API Key 不可用（HTTP 404）", false);
+                steps.put(makeStep("auth", "pass", dur, "凭据有效", null));
+                steps.put(makeStep("model", "fail", dur, err.message, err.code));
+                skipRemaining(steps, planned, 3);
+                return finalizeTest(false, steps, raw, streamMetrics, cfg, fProviderId, fProviderName,
+                        fModelId, fModelName, metaProto[0], metaBase[0], startedAt, err, steps.optJSONObject(2));
+            }
+            if (httpStatus < 200 || httpStatus >= 300) {
+                ProviderClient.Error err = ProviderClient.error("model_failed", httpStatus,
+                        "Gemini Live 模型检测失败：HTTP " + httpStatus, false);
+                steps.put(makeStep("auth", "skip", null, "模型检测失败", null));
+                steps.put(makeStep("model", "fail", dur, err.message, err.code));
+                skipRemaining(steps, planned, 3);
+                return finalizeTest(false, steps, raw, streamMetrics, cfg, fProviderId, fProviderName,
+                        fModelId, fModelName, metaProto[0], metaBase[0], startedAt, err, steps.optJSONObject(2));
+            }
+            steps.put(makeStep("auth", "pass", dur, "凭据有效", null));
+            steps.put(makeStep("model", "pass", dur,
+                    "Gemini Live 实时模型可用（" + cfg.modelId + "，通过 Live Interactions API 使用）", null));
+            skipRemaining(steps, planned, 3);
+            return finalizeTest(true, steps, raw, streamMetrics, cfg, fProviderId, fProviderName,
+                    fModelId, fModelName, metaProto[0], metaBase[0], startedAt, null, null);
+        }
+
         // 1. model ping
         JSONArray pingMessages = new JSONArray();
         try {

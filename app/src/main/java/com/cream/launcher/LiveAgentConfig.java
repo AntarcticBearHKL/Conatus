@@ -7,49 +7,39 @@ import android.text.TextUtils;
 import java.util.Locale;
 
 /**
- * Resolves the real-time model runtime for PRISM DIVE live sessions.
+ * Resolves the Gemini Live runtime for PRISM DIVE's floating duplex agent.
  *
- * <p>The floating live agent reads its own dedicated Live Provider slot
+ * <p>The live pipeline reads only the dedicated Live Provider slot
  * ({@link ProviderStore#MODE_LIVE}), independent from the normal LLM Provider
- * and the AR Provider. For example the Live Provider can be Google AI Studio
- * (Gemini) while chat keeps using DeepSeek and voice transcription keeps using
- * MiMo. The HUD model picker stores a compatible model override in
- * {@link #PREF_MODEL}; custom model ids are accepted.</p>
- *
- * <p>Installs that predate the Live Provider slot and still have a live key /
- * OpenCode Go model in {@link #PREFS} keep working through the legacy
- * OpenCode Go transport.</p>
+ * and AR Provider. Live Provider is expected to be Google AI Studio
+ * ({@code google-generative} base URL + Gemini API key). Supported realtime
+ * models are {@code gemini-live-1} and {@code gemini-live-duplex-1}; the HUD
+ * picker stores a compatible model override in {@link #PREF_MODEL}.</p>
  */
 final class LiveAgentConfig {
     static final String PREFS = "prism_live_agent";
-    static final String PREF_KEY = "api_key";
     static final String PREF_MODEL = "model";
     static final String PREF_LAST_MODE = "mode";
     static final String PREF_ANNOTATIONS = "annotations";
     static final String PREF_PROACTIVE = "proactive";
-    static final String PREF_TTS = "tts";
+    static final String PREF_SPEAKER = "speaker";
     static final String PREF_THINKING = "thinking";
 
     static final int MODE_DRIVE = 0;
     static final int MODE_GUIDE = 1;
 
     static final String PROVIDER_LABEL = "Live Provider";
-    static final String LEGACY_PROVIDER_LABEL = "OpenCode Go";
     static final String PROTOCOL_GOOGLE = "google-generative";
-    static final String PROTOCOL_OPENCODE = "opencode-go";
     static final String GOOGLE_BASE_URL = "https://generativelanguage.googleapis.com/v1beta";
-    static final String WS_URL = "wss://opencode.ai/inference/go/openai/v1/responses";
-    static final String RESPONSES_HTTP_URL = "https://opencode.ai/inference/go/openai/v1/responses";
-    static final String ANTHROPIC_URL = "https://opencode.ai/inference/go/anthropic/v1/messages";
+    static final String LIVE_WS_URL =
+            "wss://generativelanguage.googleapis.com/v1beta/interactions/live";
 
-    /** Gemini presets shown in the HUD picker when the Live Provider is Google AI Studio. */
+    static final String MODEL_LIVE_1 = "gemini-live-1";
+    static final String MODEL_DUPLEX_1 = "gemini-live-duplex-1";
+
+    /** Gemini Live presets shown in the HUD picker; any custom Gemini model id is also accepted. */
     static final String[] GOOGLE_PRESET_MODEL_IDS = {
-            "gemini-4-hydrogen", "gemini-3.5-flash"
-    };
-
-    /** Legacy OpenCode Go presets kept for pre-Live-Provider installs. */
-    static final String[] PRESET_MODEL_IDS = {
-            "kimi-k3.2-flash", "qwen4-max"
+            MODEL_LIVE_1, MODEL_DUPLEX_1
     };
 
     static final class Config {
@@ -58,12 +48,8 @@ final class LiveAgentConfig {
         String modelId = "";
         String modelLabel = "";
         String providerLabel = PROVIDER_LABEL;
-        String protocol = PROTOCOL_OPENCODE;
-        String baseURL = "";
-        String wsUrl = WS_URL;
-        String anthropicUrl = ANTHROPIC_URL;
-        String effort = "none";
-        boolean fromLiveProvider = false;
+        String protocol = PROTOCOL_GOOGLE;
+        String baseURL = GOOGLE_BASE_URL;
 
         boolean hasKey() {
             return !TextUtils.isEmpty(apiKey);
@@ -79,6 +65,10 @@ final class LiveAgentConfig {
 
         boolean isGoogle() {
             return PROTOCOL_GOOGLE.equalsIgnoreCase(protocol);
+        }
+
+        boolean isDuplex() {
+            return modelId != null && modelId.toLowerCase(Locale.ROOT).contains("duplex");
         }
 
         String displayName() {
@@ -100,39 +90,23 @@ final class LiveAgentConfig {
         Context app = context.getApplicationContext();
         ProviderStore.init(app);
         SharedPreferences prefs = prefs(app);
-
         ProviderStore.Config live = ProviderStore.active(app, ProviderStore.MODE_LIVE);
         if (live != null) {
             applyLiveProvider(config, live, prefs);
             return config;
         }
-        if (ProviderStore.loadState(app, ProviderStore.MODE_LIVE) != null) {
-            // Live Provider is configured but no provider is currently enabled:
-            // do not silently fall back to the normal LLM provider/key.
-            config.providerLabel = PROVIDER_LABEL;
-            config.protocol = PROTOCOL_GOOGLE;
-            config.modelId = normalizeModel(prefs.getString(PREF_MODEL, ""));
-            config.modelLabel = modelLabel(config.modelId);
-            return config;
-        }
-
-        // Legacy pre-Live-Provider installs: OpenCode Go key + model in live prefs.
-        String model = normalizeModel(prefs.getString(PREF_MODEL, ""));
-        String explicitKey = clean(prefs.getString(PREF_KEY, ""));
-        if (!model.isEmpty() || !explicitKey.isEmpty()) {
-            config.providerLabel = LEGACY_PROVIDER_LABEL;
-            config.protocol = PROTOCOL_OPENCODE;
-            config.modelId = model;
-            config.modelLabel = model.isEmpty() ? "" : modelLabel(model);
-            config.apiKey = explicitKey;
-            config.keySource = explicitKey.isEmpty() ? "" : "live";
-        }
+        // Live Provider state exists but its provider is disabled, or no state yet:
+        // never borrow the normal LLM / AR provider or legacy OpenCode key.
+        String prefModel = normalizeModel(prefs.getString(PREF_MODEL, ""));
+        config.modelId = prefModel;
+        config.modelLabel = modelLabel(prefModel);
+        config.protocol = PROTOCOL_GOOGLE;
+        config.baseURL = GOOGLE_BASE_URL;
         return config;
     }
 
     private static void applyLiveProvider(Config config, ProviderStore.Config live,
                                           SharedPreferences prefs) {
-        config.fromLiveProvider = true;
         String providerName = clean(live.providerName);
         config.providerLabel = providerName.isEmpty() ? PROVIDER_LABEL : providerName;
         String protocol = clean(live.protocol);
@@ -154,8 +128,8 @@ final class LiveAgentConfig {
         config.modelId = model;
         String label = modelLabel(model);
         if (label.equals(model) && model.equals(providerModel)) {
-            String providerLabelForModel = clean(live.modelName);
-            if (!providerLabelForModel.isEmpty()) label = providerLabelForModel;
+            String providerModelName = clean(live.modelName);
+            if (!providerModelName.isEmpty()) label = providerModelName;
         }
         config.modelLabel = model.isEmpty() ? "" : label;
     }
@@ -163,24 +137,17 @@ final class LiveAgentConfig {
     private static boolean modelCompatible(String protocol, String model) {
         if (model == null || model.isEmpty()) return false;
         if (PROTOCOL_GOOGLE.equalsIgnoreCase(protocol)) {
-            return model.toLowerCase(Locale.ROOT).startsWith("gemini");
+            // Only Gemini Live realtime models can drive the duplex pipeline; ignore stale
+            // generateContent model overrides left over from the old screenshot pipeline.
+            return model.toLowerCase(Locale.ROOT).startsWith("gemini-live");
         }
         return true;
     }
 
+    /** Writes the key into the Live Provider slot (creating the default Google/Gemini Live state if needed). */
     static void saveKey(Context context, String key) {
         if (context == null) return;
-        String value = clean(key);
-        if (ProviderStore.ensureDefaultLiveState(context, value)) {
-            SharedPreferences.Editor editor = prefs(context).edit();
-            editor.remove(PREF_KEY);
-            editor.apply();
-            return;
-        }
-        SharedPreferences.Editor editor = prefs(context).edit();
-        if (value.isEmpty()) editor.remove(PREF_KEY);
-        else editor.putString(PREF_KEY, value);
-        editor.apply();
+        ProviderStore.ensureDefaultLiveState(context, clean(key));
     }
 
     static void setModel(Context context, String modelId) {
@@ -200,17 +167,21 @@ final class LiveAgentConfig {
         return resolve(context).hasModel();
     }
 
-    /** Preset model ids shown in the HUD picker for the current Live Provider. */
+    /** Preset model ids shown in the HUD picker. */
     static String[] presetModelIds(Context context) {
-        Config cfg = resolve(context);
-        if (cfg.isGoogle()) return GOOGLE_PRESET_MODEL_IDS;
-        return PRESET_MODEL_IDS;
+        return GOOGLE_PRESET_MODEL_IDS;
     }
 
     static String modelLabel(String modelId) {
         String id = normalizeModel(modelId);
         if (id.isEmpty()) return "";
         switch (id.toLowerCase(Locale.ROOT)) {
+            case MODEL_LIVE_1:
+                return "Gemini Live 1";
+            case MODEL_DUPLEX_1:
+                return "Gemini Live Duplex 1";
+            case "gemini-4-live":
+                return "Gemini 4 Live";
             case "gemini-4-hydrogen":
                 return "Gemini 4 Hydrogen";
             case "gemini-4-neon":
@@ -219,34 +190,6 @@ final class LiveAgentConfig {
                 return "Gemini 4 Carbon";
             case "gemini-3.5-flash":
                 return "Gemini 3.5 Flash";
-            case "gemini-3.5-flash-lite":
-                return "Gemini 3.5 Flash Lite";
-            case "gemini-live-1":
-                return "Gemini Live 1";
-            case "gemini-live-duplex-1":
-                return "Gemini Live Duplex 1";
-            case "gemini-4-live":
-                return "Gemini 4 Live";
-            case "kimi-k3.2-flash":
-                return "Kimi K3.2 Flash";
-            case "qwen4-max":
-                return "Qwen4 Max";
-            case "kimi-k3.1-pro":
-                return "Kimi K3.1 Pro";
-            case "kimi-k3.1-pro-fast":
-                return "Kimi K3.1 Pro Fast";
-            case "kimi-k3":
-                return "Kimi K3";
-            case "glm-5.3":
-                return "GLM-5.3";
-            case "minimax-m3":
-                return "MiniMax-M3";
-            case "deepseek-v4.1-flash":
-                return "DeepSeek V4.1 Flash";
-            case "gpt-6-luna":
-                return "GPT-6 Luna";
-            case "claude-haiku-5-5":
-                return "Claude Haiku 5.5";
             default:
                 return id;
         }
