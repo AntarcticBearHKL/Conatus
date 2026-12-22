@@ -103,14 +103,14 @@ final class LiveVadRecorder {
             record = created;
         }
         if (record == null) {
-            postError("麦克风不可用，仍可用文字输入控制手机");
+            postError("麦克风不可用，无法收音");
         } else {
             try {
                 record.startRecording();
             } catch (Throwable error) {
                 Log.w(TAG, "AudioRecord.startRecording failed", error);
                 releaseRecord();
-                postError("麦克风启动失败，仍可用文字输入控制手机");
+                postError("麦克风启动失败");
             }
         }
         captureThread = new Thread(this::captureLoop, "prism-live-vad");

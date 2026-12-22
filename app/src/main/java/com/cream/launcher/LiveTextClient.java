@@ -39,6 +39,8 @@ final class LiveTextClient {
     interface Callback {
         void onTextDelta(String delta);
 
+        void onThoughtDelta(String delta);
+
         void onComplete(JSONArray modelParts, String text, JSONArray functionCalls, JSONObject usage);
 
         void onError(String message);
@@ -138,6 +140,7 @@ final class LiveTextClient {
         generation.put("maxOutputTokens", MAX_OUTPUT_TOKENS);
         JSONObject thinking = new JSONObject();
         thinking.put("thinkingLevel", thinkingLevel(cfg.modelId, thinkingEnabled));
+        if (thinkingEnabled) thinking.put("includeThoughts", true);
         generation.put("thinkingConfig", thinking);
         body.put("generationConfig", generation);
         return body;
@@ -274,7 +277,13 @@ final class LiveTextClient {
                 if (functionCall != null) {
                     functionCalls.put(functionCall);
                 }
-                if (!text.isEmpty() && !thought) {
+                if (!text.isEmpty() && thought) {
+                    final String thoughtDelta = text;
+                    main.post(() -> {
+                        if (closed || turnId != currentTurnId) return;
+                        callback.onThoughtDelta(thoughtDelta);
+                    });
+                } else if (!text.isEmpty() && !thought) {
                     fullText.append(text);
                     final String delta = text;
                     main.post(() -> {

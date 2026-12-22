@@ -7,13 +7,14 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.res.ColorStateList;
+import android.graphics.Color;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
-import android.text.TextUtils;
 import android.util.Log;
+import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.LayoutInflater;
@@ -24,29 +25,36 @@ import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.animation.DecelerateInterpolator;
-import android.view.inputmethod.EditorInfo;
-import android.view.inputmethod.InputMethodManager;
-import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 
 /**
- * Floating Skydive-style HUD for live sessions, hosted by the accessibility
- * service so it can sit above any third-party app. While collapsed it is a
- * draggable pill with a persistent STOP; tapping it opens the companion panel
- * with live subtitles, mode chips, mic control, text input, approvals and the
- * real-time model state. It also stays available over the launcher home
- * surface, while hiding on full-screen PRISM DIVE pages, the lock screen and
- * system overlays. It restores itself when the user returns to an app or home.
+ * Floating live surface hosted by the accessibility service. There are only
+ * two shapes: a draggable round ball while the panel is closed, and the compact
+ * conversation panel when opened. The panel shows the live transcript (user
+ * input, model thoughts, assistant text and tool calls), the VAD state, and
+ * only two controls: pause/resume and end. Tapping outside the panel returns to
+ * the ball; ending returns to the regular launcher bubble.
+ *
+ * <p>All windows are TYPE_ACCESSIBILITY_OVERLAY and are ignored by the agent's
+ * own screen snapshots/screenshots. During agent-injected gestures they are
+ * temporarily FLAG_NOT_TOUCHABLE so touches pass through to the app underneath;
+ * the human user can still tap the ball/panel normally.</p>
  */
 final class LiveHudOverlay {
     private static final String TAG = "PrismLiveHud";
-    private static final int CAPSULE_HEIGHT_DP = 64;
-    private static final int CAPSULE_ESTIMATE_WIDTH_DP = 292;
     private static final int PANEL_MARGIN_DP = 6;
     private static final int PANEL_TOP_GAP_DP = 6;
     private static final long REFRESH_COALESCE_MS = 70L;
+    private static final int WARNING_COLOR = 0xFFC07A14;
+
     private static final Handler main = new Handler(Looper.getMainLooper());
     private static boolean refreshPending;
 
@@ -58,25 +66,40 @@ final class LiveHudOverlay {
     private static boolean attached;
     private static boolean receiverRegistered;
     private static boolean overlayVisible;
-    private static boolean panelExpanded;
+    private static boolean panelOpen = true;
     private static boolean lockedHidden;
     private static String lastForeignPackage = "";
     private static boolean ownUiNotified;
+    private static boolean gesturePassThrough;
 
-    private static View capsule;
-    private static WindowManager.LayoutParams capsuleLp;
-    private static boolean capsuleAdded;
+    private static View ball;
+    private static WindowManager.LayoutParams ballLp;
+    private static boolean ballAdded;
+    private static View scrim;
+    private static WindowManager.LayoutParams scrimLp;
+    private static boolean scrimAdded;
     private static View panel;
     private static WindowManager.LayoutParams panelLp;
     private static boolean panelAdded;
 
-    // Capsule drag state
     private static float downRawX;
     private static float downRawY;
     private static int startX;
     private static int startY;
     private static boolean dragging;
-    private static int screenTouchSlop;
+
+    private static final Map<Long, EntryHolder> entryViews = new LinkedHashMap<>();
+    private static final List<Long> renderedIds = new ArrayList<>();
+    private static boolean userScrolledUp;
+    private static String lastTailStamp = "";
+    private static int lastEntryCount = -1;
+
+    private static final class EntryHolder {
+        View root;
+        TextView title;
+        TextView body;
+        TextView meta;
+    }
 
     private static final Runnable ownRecheckRunnable = () -> refreshFromActiveWindow();
 
@@ -110,7 +133,7 @@ final class LiveHudOverlay {
     static void attach(CreamAccessibilityService svc) {
         service = svc;
         wm = (WindowManager) svc.getSystemService(Context.WINDOW_SERVICE);
-        screenTouchSlop = ViewConfiguration.get(svc).getScaledTouchSlop();
+        touchSlop = ViewConfiguration.get(svc).getScaledTouchSlop();
         screenW = svc.getResources().getDisplayMetrics().widthPixels;
         screenH = svc.getResources().getDisplayMetrics().heightPixels;
         Fonts.init(svc);
@@ -146,33 +169,29 @@ final class LiveHudOverlay {
         main.post(() -> {
             removeAllWindows();
             overlayVisible = false;
-            panelExpanded = false;
+            panelOpen = true;
             service = null;
             wm = null;
             lastForeignPackage = "";
             ownUiNotified = false;
+            gesturePassThrough = false;
+            resetTimelineViews();
         });
     }
 
     static boolean isPanelExpanded() {
-        return panelExpanded && panelAdded;
+        return panelOpen && panelAdded;
     }
 
-    /** If the panel is open when a non-proactive turn is about to start, collapse it. */
-    static void collapsePanelForTurn() {
-        if (!panelExpanded || !panelAdded) return;
-        collapseToCapsule();
-    }
-
-    /** Keeps capsule/panel geometry in sync after rotation or window-metric changes. */
+    /** Keeps geometry in sync after rotation or window-metric changes. */
     static void onConfigurationChanged() {
         main.post(() -> {
             if (service == null || wm == null) return;
             refreshMetrics();
-            if (capsuleAdded && capsule != null && capsuleLp != null) {
-                clampCapsulePosition(false);
+            if (ballAdded && ball != null && ballLp != null) {
+                clampBallPosition(false);
                 try {
-                    wm.updateViewLayout(capsule, capsuleLp);
+                    wm.updateViewLayout(ball, ballLp);
                 } catch (Exception ignored) {
                 }
             }
@@ -185,15 +204,21 @@ final class LiveHudOverlay {
                 }
                 panel.post(LiveHudOverlay::applyPanelHeightCap);
             }
+            if (scrimAdded && scrim != null && scrimLp != null) {
+                try {
+                    wm.updateViewLayout(scrim, scrimLp);
+                } catch (Exception ignored) {
+                }
+            }
             refreshState();
         });
     }
 
     /**
-     * Makes the HUD windows temporarily touch-through while the agent injects a
-     * gesture, so a tap on screen coordinates underneath the HUD reaches the app
-     * instead of hitting our capsule/panel. Called from the action worker and
-     * applied synchronously on the main thread (bounded wait).
+     * Makes every HUD window touch-through while the agent injects a gesture,
+     * so touches on coordinates under the ball/panel/scrim reach the app.
+     * Applied synchronously on the main thread (bounded wait) from the action
+     * worker.
      */
     static void setGesturePassThrough(boolean passThrough) {
         if (service == null || wm == null) return;
@@ -219,26 +244,24 @@ final class LiveHudOverlay {
 
     private static void applyGesturePassThrough(boolean passThrough) {
         if (service == null || wm == null) return;
+        gesturePassThrough = passThrough;
+        applyTouchFlag(ballLp, ball, ballAdded);
+        applyTouchFlag(scrimLp, scrim, scrimAdded);
+        applyTouchFlag(panelLp, panel, panelAdded);
+    }
+
+    private static void applyTouchFlag(WindowManager.LayoutParams lp, View view, boolean added) {
+        if (lp == null || view == null || !added) return;
         int flag = WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
-        if (capsuleLp != null && capsule != null && capsuleAdded) {
-            if (passThrough) capsuleLp.flags |= flag;
-            else capsuleLp.flags &= ~flag;
-            try {
-                wm.updateViewLayout(capsule, capsuleLp);
-            } catch (Exception ignored) {
-            }
-        }
-        if (panelLp != null && panel != null && panelAdded) {
-            if (passThrough) panelLp.flags |= flag;
-            else panelLp.flags &= ~flag;
-            try {
-                wm.updateViewLayout(panel, panelLp);
-            } catch (Exception ignored) {
-            }
+        if (gesturePassThrough) lp.flags |= flag;
+        else lp.flags &= ~flag;
+        try {
+            wm.updateViewLayout(view, lp);
+        } catch (Exception ignored) {
         }
     }
 
-    /** Tapping the ongoing notification opens the HUD panel without leaving the current app. */
+    /** Tapping the ongoing notification opens the full live panel. */
     static void expandFromNotification() {
         main.post(() -> {
             if (service == null || !attached || !LiveAgentSession.isSessionActive()) return;
@@ -248,9 +271,7 @@ final class LiveHudOverlay {
             overlayVisible = true;
             notifyOwnUi(false);
             LiveAnnotationOverlay.setVisible(true);
-            panelExpanded = true;
-            showPanel();
-            LiveAgentSession.onHudPanelChanged(true);
+            openPanel();
         });
     }
 
@@ -284,8 +305,6 @@ final class LiveHudOverlay {
         if (service == null || wm == null) return;
         refreshMetrics();
         if (pkg.equals(service.getPackageName())) {
-            // Our own overlay windows (including the focusable expanded panel) also
-            // emit package events. Home is a valid live surface; other own screens pause.
             if (isOwnRealUiForeground()) {
                 onOwnUiForeground();
             } else if (isOwnHomeForeground()) {
@@ -307,8 +326,6 @@ final class LiveHudOverlay {
             return;
         }
         if ("com.android.systemui".equals(pkg) || "android".equals(pkg)) {
-            // Transient system windows (status bar, volume, consent dialog) do not
-            // detach the HUD from the app underneath.
             return;
         }
         lastForeignPackage = pkg;
@@ -353,11 +370,11 @@ final class LiveHudOverlay {
                 lockedHidden = false;
                 overlayVisible = true;
                 notifyOwnUi(false);
-                if (!capsuleAdded && !panelAdded) showCurrentOverlay();
+                showCurrentOverlay();
                 return;
             }
-            // A focusable HUD panel can become the accessibility active window while
-            // the app underneath is still what the user is looking at. Keep the HUD.
+            // Our non-focusable live windows should not become the active root; if
+            // the platform still reports our package, fall back to the last app.
             if (overlayVisible) return;
             active = lastForeignPackage;
         }
@@ -412,7 +429,7 @@ final class LiveHudOverlay {
 
     // ------------------------------------------------------------------ session callbacks
 
-    /** Called when one of PRISM DIVE's own activities closes; restores the HUD over the app. */
+    /** Called when one of PRISM DIVE's own activities closes; restores the live surface. */
     static void onOwnActivityClosed() {
         main.postDelayed(() -> {
             if (service == null || !attached || !LiveAgentSession.isSessionActive()) return;
@@ -428,17 +445,13 @@ final class LiveHudOverlay {
     static void onSessionStarted() {
         main.post(() -> {
             if (service == null || !LiveAgentSession.isSessionActive()) return;
-            if (overlayVisible && capsuleAdded && !panelExpanded) {
+            if (overlayVisible && (panelAdded || ballAdded)) {
                 refreshState();
                 return;
             }
-            if (overlayVisible && panelAdded && panelExpanded) {
-                refreshState();
-                return;
-            }
-            panelExpanded = false;
-            removePanelWindow();
-            removeCapsuleWindow();
+            resetTimelineViews();
+            panelOpen = true;
+            removeAllWindows();
             overlayVisible = false;
             lockedHidden = isLocked(service);
             if (lockedHidden) {
@@ -454,15 +467,12 @@ final class LiveHudOverlay {
             }
             ownUiNotified = false;
             overlayVisible = true;
-            // Force-clear the session's own-UI pause flag even if ownUiNotified was
-            // already false locally (e.g. after the invisible launch activity closed).
             try {
                 LiveAgentSession.setOwnUiForeground(false);
             } catch (Throwable ignored) {
             }
             LiveAnnotationOverlay.setVisible(true);
             showCurrentOverlay();
-            // Re-check after the transition settles.
             main.removeCallbacks(ownRecheckRunnable);
             main.postDelayed(ownRecheckRunnable, 520L);
         });
@@ -472,11 +482,12 @@ final class LiveHudOverlay {
         main.post(() -> {
             main.removeCallbacks(coalescedRefreshRunnable);
             refreshPending = false;
-            panelExpanded = false;
+            panelOpen = true;
             hideAllOverlays();
             LiveAnnotationOverlay.clear();
             LiveAnnotationOverlay.setVisible(false);
             ownUiNotified = false;
+            resetTimelineViews();
             AgentLauncherOverlay.onOwnUiHidden();
         });
     }
@@ -486,8 +497,8 @@ final class LiveHudOverlay {
             if (!attached || !LiveAgentSession.isSessionActive()) return;
             LiveAgentSession session = LiveAgentSession.current();
             if (session == null) return;
-            if (session.isApprovalPending() && overlayVisible && !panelExpanded && !lockedHidden) {
-                expandPanel();
+            if (session.isApprovalPending() && overlayVisible && !lockedHidden && !panelOpen) {
+                openPanel();
             }
             if (!refreshPending) {
                 refreshPending = true;
@@ -504,16 +515,38 @@ final class LiveHudOverlay {
 
     private static void hideAllOverlays() {
         removePanelWindow();
-        removeCapsuleWindow();
-        panelExpanded = false;
+        removeBallWindow();
         overlayVisible = false;
         LiveAnnotationOverlay.setVisible(false);
     }
 
     private static void showCurrentOverlay() {
         if (!overlayVisible || lockedHidden || !LiveAgentSession.isSessionActive()) return;
-        if (panelExpanded) showPanel();
-        else showCapsule();
+        if (panelOpen) showPanel();
+        else showBall();
+    }
+
+    private static void openPanel() {
+        if (!attached || service == null || wm == null) return;
+        panelOpen = true;
+        if (!overlayVisible) return;
+        if (panelAdded) {
+            refreshStateNow();
+            return;
+        }
+        showPanel();
+        LiveAgentSession.onHudPanelChanged(true);
+    }
+
+    private static void closePanelToBall() {
+        if (!attached || service == null || wm == null) {
+            panelOpen = false;
+            return;
+        }
+        panelOpen = false;
+        removePanelWindow();
+        if (overlayVisible && LiveAgentSession.isSessionActive()) showBall();
+        LiveAgentSession.onHudPanelChanged(false);
     }
 
     private static void refreshStateNow() {
@@ -522,62 +555,63 @@ final class LiveHudOverlay {
         refreshState();
     }
 
-    // ------------------------------------------------------------------ capsule
+    // ------------------------------------------------------------------ ball (closed state)
 
-    private static void showCapsule() {
+    private static void showBall() {
         if (!attached || service == null || wm == null) return;
         removePanelWindow();
-        if (!capsuleAdded) {
-            if (capsule == null) capsule = buildCapsule();
-            if (capsule == null) return;
+        if (!ballAdded) {
+            if (ball == null) ball = buildBall();
+            if (ball == null) return;
             SharedPreferences prefs = LiveAgentConfig.prefs(service);
             final boolean hasSavedPosition = prefs.contains("hud_x");
-            int defaultX = Math.max(dp(4), screenW - dp(CAPSULE_ESTIMATE_WIDTH_DP) - dp(4));
+            int size = ballSizePx();
+            int defaultX = Math.max(dp(4), screenW - size - dp(4));
             int defaultY = Math.max(dp(6), Math.round(screenH * 0.55f));
+            int flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                    | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                    | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                    | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON;
+            if (gesturePassThrough) flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
             WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
                     WindowManager.LayoutParams.WRAP_CONTENT,
                     WindowManager.LayoutParams.WRAP_CONTENT,
                     WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                            | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-                            | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
-                            | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
+                    flags,
                     PixelFormat.TRANSLUCENT);
             lp.gravity = Gravity.TOP | Gravity.START;
             lp.x = hasSavedPosition
-                    ? clamp(prefs.getInt("hud_x", defaultX), 0,
-                            Math.max(0, screenW - dp(CAPSULE_ESTIMATE_WIDTH_DP)))
+                    ? clamp(prefs.getInt("hud_x", defaultX), 0, Math.max(0, screenW - size))
                     : defaultX;
-            lp.y = clamp(prefs.getInt("hud_y", defaultY), 0,
-                    Math.max(0, screenH - dp(CAPSULE_HEIGHT_DP)));
+            lp.y = clamp(prefs.getInt("hud_y", defaultY), 0, Math.max(0, screenH - size));
             lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams
                     .LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
             lp.setFitInsetsTypes(0);
             lp.setFitInsetsSides(0);
-            capsuleLp = lp;
+            ballLp = lp;
             try {
-                wm.addView(capsule, lp);
-                capsuleAdded = true;
-                animateCapsuleIn();
-                capsule.post(() -> {
-                    if (!capsuleAdded || capsule == null || capsuleLp == null) return;
+                wm.addView(ball, lp);
+                ballAdded = true;
+                animateBallIn();
+                ball.post(() -> {
+                    if (!ballAdded || ball == null || ballLp == null) return;
                     if (!hasSavedPosition) {
-                        capsuleLp.x = Math.max(dp(4), screenW - Math.max(1, capsule.getWidth()) - dp(4));
+                        ballLp.x = Math.max(dp(4), screenW - ballWidthPx() - dp(4));
                         try {
-                            wm.updateViewLayout(capsule, capsuleLp);
+                            wm.updateViewLayout(ball, ballLp);
                         } catch (Exception ignored) {
                         }
                     }
-                    clampCapsulePosition(true);
+                    clampBallPosition(true);
                 });
             } catch (Exception error) {
-                Log.w(TAG, "Unable to add live capsule", error);
-                capsuleAdded = false;
+                Log.w(TAG, "Unable to add live ball", error);
+                ballAdded = false;
             }
         } else {
-            clampCapsulePosition(false);
+            clampBallPosition(false);
             try {
-                wm.updateViewLayout(capsule, capsuleLp);
+                wm.updateViewLayout(ball, ballLp);
             } catch (Exception ignored) {
             }
         }
@@ -585,48 +619,41 @@ final class LiveHudOverlay {
         LiveAnnotationOverlay.setVisible(true);
     }
 
-    private static View buildCapsule() {
+    private static View buildBall() {
         try {
-            View root = LayoutInflater.from(service).inflate(R.layout.live_hud_capsule, null);
-            View stop = root.findViewById(R.id.live_capsule_stop);
-            if (stop != null) {
-                stop.setOnClickListener(v -> {
-                    LiveAgentSession session = LiveAgentSession.current();
-                    if (session != null) session.stopByUser("hud_stop");
-                });
-            }
-            root.setOnTouchListener((v, event) -> onCapsuleTouch(v, event));
+            View root = LayoutInflater.from(service).inflate(R.layout.live_hud_ball, null);
+            root.setOnTouchListener(LiveHudOverlay::onBallTouch);
             disableSoundEffects(root);
             return root;
         } catch (Exception error) {
-            Log.w(TAG, "Unable to inflate live capsule", error);
+            Log.w(TAG, "Unable to inflate live ball", error);
             return null;
         }
     }
 
-    private static boolean onCapsuleTouch(View view, MotionEvent event) {
-        if (capsuleLp == null || wm == null) return false;
+    private static boolean onBallTouch(View view, MotionEvent event) {
+        if (ballLp == null || wm == null) return false;
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
                 downRawX = event.getRawX();
                 downRawY = event.getRawY();
-                startX = capsuleLp.x;
-                startY = capsuleLp.y;
+                startX = ballLp.x;
+                startY = ballLp.y;
                 dragging = false;
                 return true;
             case MotionEvent.ACTION_MOVE: {
                 float dx = event.getRawX() - downRawX;
                 float dy = event.getRawY() - downRawY;
-                if (!dragging && (Math.abs(dx) > screenTouchSlop || Math.abs(dy) > screenTouchSlop)) {
+                if (!dragging && (Math.abs(dx) > touchSlop || Math.abs(dy) > touchSlop)) {
                     dragging = true;
                 }
                 if (dragging) {
-                    int viewW = capsuleWidthPx();
-                    int viewH = capsuleHeightPx();
-                    capsuleLp.x = clamp(startX + Math.round(dx), 0, Math.max(0, screenW - viewW));
-                    capsuleLp.y = clamp(startY + Math.round(dy), 0, Math.max(0, screenH - viewH));
+                    int w = ballWidthPx();
+                    int h = ballHeightPx();
+                    ballLp.x = clamp(startX + Math.round(dx), 0, Math.max(0, screenW - w));
+                    ballLp.y = clamp(startY + Math.round(dy), 0, Math.max(0, screenH - h));
                     try {
-                        wm.updateViewLayout(capsule, capsuleLp);
+                        wm.updateViewLayout(ball, ballLp);
                     } catch (Exception ignored) {
                     }
                 }
@@ -635,16 +662,16 @@ final class LiveHudOverlay {
             case MotionEvent.ACTION_UP:
                 if (dragging) {
                     dragging = false;
-                    snapCapsuleToEdge();
+                    snapBallToEdge();
                 } else {
                     view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
-                    expandPanel();
+                    openPanel();
                 }
                 return true;
             case MotionEvent.ACTION_CANCEL:
                 if (dragging) {
                     dragging = false;
-                    snapCapsuleToEdge();
+                    snapBallToEdge();
                 }
                 return true;
             default:
@@ -652,61 +679,61 @@ final class LiveHudOverlay {
         }
     }
 
-    private static void clampCapsulePosition(boolean persist) {
-        if (capsuleLp == null || capsule == null) return;
-        int w = capsuleWidthPx();
-        int h = capsuleHeightPx();
-        int nx = clamp(capsuleLp.x, 0, Math.max(0, screenW - w));
-        int ny = clamp(capsuleLp.y, 0, Math.max(0, screenH - h));
-        if (nx != capsuleLp.x || ny != capsuleLp.y) {
-            capsuleLp.x = nx;
-            capsuleLp.y = ny;
+    private static void clampBallPosition(boolean persist) {
+        if (ballLp == null || ball == null) return;
+        int w = ballWidthPx();
+        int h = ballHeightPx();
+        int nx = clamp(ballLp.x, 0, Math.max(0, screenW - w));
+        int ny = clamp(ballLp.y, 0, Math.max(0, screenH - h));
+        if (nx != ballLp.x || ny != ballLp.y) {
+            ballLp.x = nx;
+            ballLp.y = ny;
             try {
-                wm.updateViewLayout(capsule, capsuleLp);
+                wm.updateViewLayout(ball, ballLp);
             } catch (Exception ignored) {
             }
         }
-        if (persist) saveCapsulePosition();
+        if (persist) saveBallPosition();
     }
 
-    private static void snapCapsuleToEdge() {
-        if (capsuleLp == null || capsule == null) return;
-        int w = capsuleWidthPx();
-        int h = capsuleHeightPx();
+    private static void snapBallToEdge() {
+        if (ballLp == null || ball == null) return;
+        int w = ballWidthPx();
+        int h = ballHeightPx();
         int margin = dp(4);
-        capsuleLp.x = capsuleLp.x + w / 2 < screenW / 2 ? margin : Math.max(margin, screenW - w - margin);
-        capsuleLp.y = clamp(capsuleLp.y, 0, Math.max(0, screenH - h));
+        ballLp.x = ballLp.x + w / 2 < screenW / 2 ? margin : Math.max(margin, screenW - w - margin);
+        ballLp.y = clamp(ballLp.y, 0, Math.max(0, screenH - h));
         try {
-            wm.updateViewLayout(capsule, capsuleLp);
+            wm.updateViewLayout(ball, ballLp);
         } catch (Exception ignored) {
         }
-        saveCapsulePosition();
+        saveBallPosition();
     }
 
-    private static void saveCapsulePosition() {
-        if (service == null || capsuleLp == null) return;
+    private static void saveBallPosition() {
+        if (service == null || ballLp == null) return;
         LiveAgentConfig.prefs(service).edit()
-                .putInt("hud_x", capsuleLp.x)
-                .putInt("hud_y", capsuleLp.y).apply();
+                .putInt("hud_x", ballLp.x)
+                .putInt("hud_y", ballLp.y).apply();
     }
 
-    private static void removeCapsuleWindow() {
-        if (!capsuleAdded) return;
+    private static void removeBallWindow() {
+        if (!ballAdded) return;
         try {
-            if (capsule != null) capsule.animate().cancel();
-            if (wm != null && capsule != null) wm.removeView(capsule);
+            if (ball != null) ball.animate().cancel();
+            if (wm != null && ball != null) wm.removeView(ball);
         } catch (Exception ignored) {
         }
-        capsuleAdded = false;
+        ballAdded = false;
     }
 
-    private static void animateCapsuleIn() {
-        if (capsule == null) return;
-        capsule.animate().cancel();
-        capsule.setScaleX(0.86f);
-        capsule.setScaleY(0.86f);
-        capsule.setAlpha(0f);
-        capsule.animate()
+    private static void animateBallIn() {
+        if (ball == null) return;
+        ball.animate().cancel();
+        ball.setScaleX(0.86f);
+        ball.setScaleY(0.86f);
+        ball.setAlpha(0f);
+        ball.animate()
                 .scaleX(1f)
                 .scaleY(1f)
                 .alpha(1f)
@@ -715,47 +742,43 @@ final class LiveHudOverlay {
                 .start();
     }
 
-    // ------------------------------------------------------------------ panel
-
-    private static void expandPanel() {
-        if (!attached || service == null || wm == null) return;
-        if (!overlayVisible) return;
-        boolean changed = !panelExpanded;
-        panelExpanded = true;
-        showPanel();
-        if (changed) LiveAgentSession.onHudPanelChanged(true);
+    private static int ballWidthPx() {
+        if (ball != null && ball.getWidth() > 0) return ball.getWidth();
+        return ballSizePx();
     }
 
-    private static void collapseToCapsule() {
-        boolean wasExpanded = panelExpanded && panelAdded;
-        hideKeyboard(panel);
-        removePanelWindow();
-        panelExpanded = false;
-        if (wasExpanded) {
-            LiveAgentSession s = LiveAgentSession.current();
-            if (s != null) s.markHudCollapsedForCleanFrame();
-            LiveAgentSession.onHudPanelChanged(false);
-        }
-        if (overlayVisible && LiveAgentSession.isSessionActive()) showCapsule();
+    private static int ballHeightPx() {
+        if (ball != null && ball.getHeight() > 0) return ball.getHeight();
+        return ballSizePx();
     }
+
+    private static int ballSizePx() {
+        return dp(54);
+    }
+
+    // ------------------------------------------------------------------ panel (open state)
 
     private static void showPanel() {
         if (!attached || service == null || wm == null) return;
-        removeCapsuleWindow();
+        removeBallWindow();
+        if (panelAdded && !scrimAdded) removePanelWindow();
+        if (!scrimAdded) addScrim();
         if (!panelAdded) {
             if (panel == null) panel = buildPanel();
             if (panel == null) return;
+            int flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                    | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                    | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                    | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON;
+            if (gesturePassThrough) flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
             WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
                     panelWidthPx(),
                     WindowManager.LayoutParams.WRAP_CONTENT,
                     WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-                            | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
-                            | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
+                    flags,
                     PixelFormat.TRANSLUCENT);
             lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
             lp.y = panelTopPx();
-            lp.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING;
             lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams
                     .LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
             lp.setFitInsetsTypes(0);
@@ -782,153 +805,90 @@ final class LiveHudOverlay {
             }
         }
         refreshStateNow();
-        panel.post(() -> {
-            applyPanelHeightCap();
-            applyGestureExclusion(panel);
-        });
+        if (panel != null) {
+            panel.post(() -> {
+                applyPanelHeightCap();
+                applyGestureExclusion(panel);
+                View scroll = panel.findViewById(R.id.live_panel_scroll);
+                if (scroll instanceof ScrollView) {
+                    scroll.post(() -> ((ScrollView) scroll).fullScroll(View.FOCUS_DOWN));
+                }
+            });
+        }
         LiveAnnotationOverlay.setVisible(true);
     }
 
-    private static void applyPanelHeightCap() {
-        if (!panelAdded || panel == null || panelLp == null || wm == null) return;
-        int contentHeight = 0;
-        try {
-            if (panel instanceof ViewGroup && ((ViewGroup) panel).getChildCount() > 0) {
-                contentHeight = ((ViewGroup) panel).getChildAt(0).getHeight();
-            }
-        } catch (Throwable ignored) {
+    private static void addScrim() {
+        if (scrimAdded || service == null || wm == null) return;
+        if (scrim == null) {
+            scrim = new View(service);
+            scrim.setBackgroundColor(Color.TRANSPARENT);
+            scrim.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            scrim.setOnTouchListener((v, event) -> {
+                int action = event.getActionMasked();
+                if (action == MotionEvent.ACTION_UP) closePanelToBall();
+                return true;
+            });
         }
-        if (contentHeight <= 0) return;
-        int maxHeight = maxPanelHeightPx();
-        int wanted = contentHeight > maxHeight ? maxHeight : WindowManager.LayoutParams.WRAP_CONTENT;
-        if (panelLp.height != wanted) {
-            panelLp.height = wanted;
-            try {
-                wm.updateViewLayout(panel, panelLp);
-            } catch (Exception ignored) {
-            }
+        int flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+                | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON;
+        if (gesturePassThrough) flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+        WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                flags,
+                PixelFormat.TRANSLUCENT);
+        lp.gravity = Gravity.TOP | Gravity.START;
+        lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams
+                .LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
+        lp.setFitInsetsTypes(0);
+        lp.setFitInsetsSides(0);
+        scrimLp = lp;
+        try {
+            wm.addView(scrim, lp);
+            scrimAdded = true;
+        } catch (Exception error) {
+            Log.w(TAG, "Unable to add live scrim", error);
+            scrimLp = null;
+            scrimAdded = false;
         }
     }
 
-    private static int maxPanelHeightPx() {
-        int available = Math.max(dp(220), screenH - statusBarHeight() - dp(24));
-        int cap = Math.max(dp(200), Math.round(screenH * 0.64f));
-        return Math.min(available, cap);
+    private static void removeScrimWindow() {
+        if (!scrimAdded) return;
+        try {
+            if (wm != null && scrim != null) wm.removeView(scrim);
+        } catch (Exception ignored) {
+        }
+        scrimAdded = false;
+        scrimLp = null;
     }
 
     private static View buildPanel() {
         try {
             View root = LayoutInflater.from(service).inflate(R.layout.live_hud_panel, null);
             root.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> applyPanelHeightCap());
-            View content = root.findViewById(R.id.live_panel_root);
-            if (content != null) {
-                content.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> applyPanelHeightCap());
+            View footer = root.findViewById(R.id.live_panel_footer);
+            if (footer != null) {
+                footer.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> applyPanelHeightCap());
             }
-            View collapse = root.findViewById(R.id.live_panel_collapse);
-            if (collapse != null) collapse.setOnClickListener(v -> collapseToCapsule());
-            View modelView = root.findViewById(R.id.live_panel_model);
-            if (modelView != null) modelView.setOnClickListener(v -> toggleModelPicker());
-            View presetKimi = root.findViewById(R.id.live_model_preset_kimi);
-            if (presetKimi != null) presetKimi.setOnClickListener(v -> applyModel(presetAt(0)));
-            View presetQwen = root.findViewById(R.id.live_model_preset_qwen);
-            if (presetQwen != null) presetQwen.setOnClickListener(v -> applyModel(presetAt(1)));
-            View saveModel = root.findViewById(R.id.live_model_custom_save);
-            if (saveModel != null) saveModel.setOnClickListener(v -> applyCustomModel());
-            EditText modelInput = root.findViewById(R.id.live_model_custom_input);
-            if (modelInput != null) {
-                modelInput.setOnEditorActionListener((v, actionId, event) -> {
-                    if (actionId == EditorInfo.IME_ACTION_DONE
-                            || (event != null && event.getKeyCode() == android.view.KeyEvent.KEYCODE_ENTER
-                            && event.getAction() == android.view.KeyEvent.ACTION_DOWN)) {
-                        applyCustomModel();
-                        return true;
-                    }
-                    return false;
-                });
-            }
-            View drive = root.findViewById(R.id.live_chip_drive);
-            if (drive != null) drive.setOnClickListener(v -> {
-                LiveAgentSession s = LiveAgentSession.current();
-                if (s != null) s.setMode(LiveAgentConfig.MODE_DRIVE);
-            });
-            View guide = root.findViewById(R.id.live_chip_guide);
-            if (guide != null) guide.setOnClickListener(v -> {
-                LiveAgentSession s = LiveAgentSession.current();
-                if (s != null) s.setMode(LiveAgentConfig.MODE_GUIDE);
-            });
-            View annotations = root.findViewById(R.id.live_chip_annotations);
-            if (annotations != null) annotations.setOnClickListener(v -> {
-                LiveAgentSession s = LiveAgentSession.current();
-                if (s != null) s.toggleAnnotations();
-            });
-            View proactive = root.findViewById(R.id.live_chip_proactive);
-            if (proactive != null) proactive.setOnClickListener(v -> {
-                LiveAgentSession s = LiveAgentSession.current();
-                if (s != null) s.toggleProactive();
-            });
-            View thinking = root.findViewById(R.id.live_chip_thinking);
-            if (thinking != null) thinking.setOnClickListener(v -> {
-                LiveAgentSession s = LiveAgentSession.current();
-                if (s != null) s.toggleThinking();
-            });
-            View send = root.findViewById(R.id.live_btn_send);
-            if (send != null) send.setOnClickListener(v -> submitInput());
-            EditText input = root.findViewById(R.id.live_panel_input);
-            if (input != null) {
-                input.setOnClickListener(v -> {
-                    input.requestFocus();
-                    try {
-                        InputMethodManager imm = (InputMethodManager) service
-                                .getSystemService(Context.INPUT_METHOD_SERVICE);
-                        if (imm != null) imm.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT);
-                    } catch (Throwable ignored) {
+            ScrollView scroll = root.findViewById(R.id.live_panel_scroll);
+            if (scroll != null) {
+                scroll.setOnScrollChangeListener((v, scrollX, scrollY, oldScrollX, oldScrollY) -> {
+                    View child = scroll.getChildAt(0);
+                    if (child != null) {
+                        int max = Math.max(0, child.getHeight() - scroll.getHeight());
+                        userScrolledUp = scrollY < max - dp(24);
                     }
                 });
-                input.setOnEditorActionListener((v, actionId, event) -> {
-                    if (actionId == EditorInfo.IME_ACTION_SEND
-                            || (event != null && event.getKeyCode() == android.view.KeyEvent.KEYCODE_ENTER
-                            && event.getAction() == android.view.KeyEvent.ACTION_DOWN)) {
-                        submitInput();
-                        return true;
-                    }
-                    return false;
-                });
             }
-            View mic = root.findViewById(R.id.live_btn_mic);
-            if (mic != null) mic.setOnClickListener(v -> {
-                LiveAgentSession s = LiveAgentSession.current();
-                if (s != null) s.onMicButtonPressed();
-            });
-            View interrupt = root.findViewById(R.id.live_btn_interrupt);
-            if (interrupt != null) interrupt.setOnClickListener(v -> {
-                LiveAgentSession s = LiveAgentSession.current();
-                if (s != null) s.interruptByUser("hud_interrupt");
-            });
+            View pause = root.findViewById(R.id.live_btn_pause);
+            if (pause != null) pause.setOnClickListener(v -> onPauseButton());
             View stop = root.findViewById(R.id.live_btn_stop);
-            if (stop != null) stop.setOnClickListener(v -> {
-                LiveAgentSession s = LiveAgentSession.current();
-                if (s != null) s.stopByUser("hud_stop");
-            });
-            View config = root.findViewById(R.id.live_btn_config);
-            if (config != null) config.setOnClickListener(v -> {
-                // Hide the HUD before opening the real Activity so our overlay never sits
-                // above the key dialog; onOwnActivityClosed() brings it back afterwards.
-                onOwnUiForeground();
-                LiveStartActivity.openConfig(service);
-            });
-            View cancel = root.findViewById(R.id.live_btn_cancel);
-            if (cancel != null) cancel.setOnClickListener(v -> {
-                LiveAgentSession s = LiveAgentSession.current();
-                // Collapse first so the post-approval observation sees the real app.
-                collapseToCapsule();
-                if (s != null) s.approve(false);
-            });
-            View allow = root.findViewById(R.id.live_btn_allow);
-            if (allow != null) allow.setOnClickListener(v -> {
-                LiveAgentSession s = LiveAgentSession.current();
-                collapseToCapsule();
-                if (s != null) s.approve(true);
-            });
+            if (stop != null) stop.setOnClickListener(v -> onStopButton());
             disableSoundEffects(root);
             return root;
         } catch (Exception error) {
@@ -937,132 +897,46 @@ final class LiveHudOverlay {
         }
     }
 
-    private static String presetAt(int index) {
-        String[] presets = service == null
-                ? LiveAgentConfig.GOOGLE_PRESET_MODEL_IDS
-                : LiveAgentConfig.presetModelIds(service);
-        if (presets == null || presets.length == 0) return "";
-        return presets[Math.max(0, Math.min(index, presets.length - 1))];
+    private static void onPauseButton() {
+        LiveAgentSession s = LiveAgentSession.current();
+        if (s == null) return;
+        if (s.isApprovalPending()) s.approve(false);
+        else s.togglePauseByUser();
     }
 
-    private static boolean isPresetModel(String modelId) {
-        if (modelId == null || service == null) return false;
-        for (String preset : LiveAgentConfig.presetModelIds(service)) {
-            if (preset.equals(modelId)) return true;
-        }
-        return false;
+    private static void onStopButton() {
+        LiveAgentSession s = LiveAgentSession.current();
+        if (s == null) return;
+        if (s.isApprovalPending()) s.approve(true);
+        else s.stopByUser("hud_stop");
     }
 
-    private static void toggleModelPicker() {
-        if (panel == null) return;
-        View picker = panel.findViewById(R.id.live_model_picker);
-        if (picker == null) return;
-        boolean show = picker.getVisibility() != View.VISIBLE;
-        picker.setVisibility(show ? View.VISIBLE : View.GONE);
-        if (show) {
-            LiveAgentSession session = LiveAgentSession.current();
-            String current = session == null ? "" : session.currentModelId();
-            EditText input = panel.findViewById(R.id.live_model_custom_input);
-            if (input != null && !current.isEmpty() && !isPresetModel(current)) {
-                input.setText(current);
-                input.setSelection(input.length());
-            }
-            TextView hint = panel.findViewById(R.id.live_model_picker_hint);
-            if (hint != null) {
-                hint.setText("切换模型下一轮请求生效；模型来自 设置 → Live Provider（Gemini 文本/视觉）");
-                hint.setTextColor(service.getColor(R.color.muted));
-            }
-            refreshModelPickerState();
-            panel.post(LiveHudOverlay::applyPanelHeightCap);
-        }
-    }
-
-    private static void applyCustomModel() {
-        if (panel == null) return;
-        EditText input = panel.findViewById(R.id.live_model_custom_input);
-        String raw = input == null || input.getText() == null ? "" : input.getText().toString().trim();
-        String normalized = LiveAgentConfig.normalizeModel(raw);
-        TextView hint = panel.findViewById(R.id.live_model_picker_hint);
-        if (normalized.isEmpty()) {
-            if (hint != null) {
-                hint.setText("模型 ID 不能为空，且只能包含字母、数字、点、横线、下划线、斜杠或冒号");
-                hint.setTextColor(service.getColor(R.color.agent_error_text));
-            }
-            return;
-        }
-        applyModel(normalized);
-    }
-
-    private static void applyModel(String modelId) {
-        String normalized = LiveAgentConfig.normalizeModel(modelId);
-        if (normalized.isEmpty() || service == null) return;
-        LiveAgentConfig.setModel(service, normalized);
-        LiveAgentSession.reloadConfigFromPrefs();
-        if (panel != null) {
-            View picker = panel.findViewById(R.id.live_model_picker);
-            if (picker != null) picker.setVisibility(View.GONE);
-            EditText input = panel.findViewById(R.id.live_model_custom_input);
-            if (input != null) {
-                input.setText("");
-                input.clearFocus();
-            }
-            hideKeyboard(panel);
-            refreshStateNow();
-            panel.post(LiveHudOverlay::applyPanelHeightCap);
-        }
-    }
-
-    private static void refreshModelPickerState() {
-        if (panel == null || service == null) return;
-        LiveAgentSession session = LiveAgentSession.current();
-        String current = session == null ? "" : session.currentModelId();
-        String[] presets = LiveAgentConfig.presetModelIds(service);
-        String first = presets.length > 0 ? presets[0] : "";
-        String second = presets.length > 1 ? presets[1] : "";
-        TextView firstChip = panel.findViewById(R.id.live_model_preset_kimi);
-        if (firstChip != null && !first.isEmpty()) firstChip.setText(LiveAgentConfig.modelLabel(first));
-        TextView secondChip = panel.findViewById(R.id.live_model_preset_qwen);
-        if (secondChip != null && !second.isEmpty()) secondChip.setText(LiveAgentConfig.modelLabel(second));
-        styleModelPreset(panel, R.id.live_model_preset_kimi, !first.isEmpty() && first.equals(current));
-        styleModelPreset(panel, R.id.live_model_preset_qwen, !second.isEmpty() && second.equals(current));
-    }
-
-    private static void styleModelPreset(View root, int id, boolean on) {
-        TextView chip = root.findViewById(id);
-        if (chip == null) return;
-        chip.setBackgroundResource(on ? R.drawable.live_chip_on_bg : R.drawable.live_chip_bg);
-        chip.setTextColor(service.getColor(on ? R.color.cream : R.color.ink_soft));
-    }
-
-    /** HUD controls stay silent even when system touch/click sounds are enabled. */
-    private static void disableSoundEffects(View view) {
-        if (view == null) return;
+    private static void applyPanelHeightCap() {
+        if (!panelAdded || panel == null) return;
         try {
-            view.setSoundEffectsEnabled(false);
-            if (view instanceof ViewGroup) {
-                ViewGroup group = (ViewGroup) view;
-                for (int i = 0; i < group.getChildCount(); i++) {
-                    disableSoundEffects(group.getChildAt(i));
+            View scroll = panel.findViewById(R.id.live_panel_scroll);
+            View footer = panel.findViewById(R.id.live_panel_footer);
+            int footerH = footer != null ? footer.getHeight() : 0;
+            if (footerH <= 0) footerH = dp(42);
+            int chrome = panel.getPaddingTop() + panel.getPaddingBottom();
+            if (footer != null) {
+                ViewGroup.LayoutParams flp = footer.getLayoutParams();
+                if (flp instanceof LinearLayout.LayoutParams) {
+                    chrome += ((LinearLayout.LayoutParams) flp).topMargin;
                 }
+            }
+            int maxScroll = Math.max(dp(84), maxPanelHeightPx() - chrome - footerH);
+            if (scroll instanceof MaxHeightScrollView) {
+                ((MaxHeightScrollView) scroll).setMaxHeight(maxScroll);
             }
         } catch (Throwable ignored) {
         }
     }
 
-    private static void submitInput() {
-        if (panel == null) return;
-        EditText input = panel.findViewById(R.id.live_panel_input);
-        if (input == null) return;
-        String text = input.getText() == null ? "" : input.getText().toString().trim();
-        if (text.isEmpty()) return;
-        LiveAgentSession s = LiveAgentSession.current();
-        if (s == null) return;
-        input.setText("");
-        hideKeyboard(panel);
-        input.clearFocus();
-        // Collapse before the turn so the model receives a panel-free screen frame.
-        collapseToCapsule();
-        s.submitText(text);
+    private static int maxPanelHeightPx() {
+        int available = Math.max(dp(220), screenH - statusBarHeight() - dp(24));
+        int cap = Math.max(dp(200), Math.round(screenH * 0.66f));
+        return Math.min(available, cap);
     }
 
     private static void applyGestureExclusion(View root) {
@@ -1078,11 +952,7 @@ final class LiveHudOverlay {
     }
 
     private static void removePanelWindow() {
-        hideKeyboard(panel);
-        if (panel != null) {
-            View picker = panel.findViewById(R.id.live_model_picker);
-            if (picker != null) picker.setVisibility(View.GONE);
-        }
+        removeScrimWindow();
         if (!panelAdded) return;
         try {
             if (panel != null) {
@@ -1097,18 +967,22 @@ final class LiveHudOverlay {
         panelAdded = false;
     }
 
-    /** Opening the capsule visibly enlarges the panel into place. */
+    private static void removeAllWindows() {
+        removePanelWindow();
+        removeBallWindow();
+    }
+
     private static void animatePanelIn() {
         if (panel == null) return;
         panel.animate().cancel();
-        panel.setScaleX(0.78f);
-        panel.setScaleY(0.78f);
+        panel.setScaleX(0.84f);
+        panel.setScaleY(0.84f);
         panel.setAlpha(0f);
         panel.animate()
                 .scaleX(1f)
                 .scaleY(1f)
                 .alpha(1f)
-                .setDuration(260L)
+                .setDuration(240L)
                 .setInterpolator(new DecelerateInterpolator(1.7f))
                 .start();
     }
@@ -1121,25 +995,18 @@ final class LiveHudOverlay {
         return statusBarHeight() + dp(PANEL_TOP_GAP_DP);
     }
 
-    private static int capsuleWidthPx() {
-        if (capsule != null) {
-            int width = capsule.getWidth();
-            if (width > 0) return width;
+    private static void disableSoundEffects(View view) {
+        if (view == null) return;
+        try {
+            view.setSoundEffectsEnabled(false);
+            if (view instanceof ViewGroup) {
+                ViewGroup group = (ViewGroup) view;
+                for (int i = 0; i < group.getChildCount(); i++) {
+                    disableSoundEffects(group.getChildAt(i));
+                }
+            }
+        } catch (Throwable ignored) {
         }
-        return dp(CAPSULE_ESTIMATE_WIDTH_DP);
-    }
-
-    private static int capsuleHeightPx() {
-        if (capsule != null) {
-            int height = capsule.getHeight();
-            if (height > 0) return height;
-        }
-        return dp(CAPSULE_HEIGHT_DP);
-    }
-
-    private static void removeAllWindows() {
-        removePanelWindow();
-        removeCapsuleWindow();
     }
 
     // ------------------------------------------------------------------ state binding
@@ -1147,117 +1014,201 @@ final class LiveHudOverlay {
     private static void refreshState() {
         LiveAgentSession session = LiveAgentSession.current();
         if (session == null) return;
-        if (capsuleAdded && capsule != null) {
-            TextView status = capsule.findViewById(R.id.live_capsule_status);
-            if (status != null) status.setText(session.capsuleLabel());
-            View dot = capsule.findViewById(R.id.live_capsule_dot);
-            if (dot != null) dot.setBackgroundTintList(ColorStateList.valueOf(stateColor(session)));
+        int color = stateColor(session);
+        if (ballAdded && ball != null) {
+            View dot = ball.findViewById(R.id.live_ball_dot);
+            if (dot != null) dot.setBackgroundTintList(ColorStateList.valueOf(color));
+            String vad = session.vadStatusLabel();
+            ball.setContentDescription("打开实时面板 · " + vad);
         }
         if (!panelAdded || panel == null) return;
-        int color = stateColor(session);
-        View dot = panel.findViewById(R.id.live_panel_dot);
-        if (dot != null) dot.setBackgroundTintList(ColorStateList.valueOf(color));
+        renderTimeline(panel, session);
 
-        setText(panel, R.id.live_panel_title, "棱跃 · " + session.statusLabel());
-        setText(panel, R.id.live_panel_model, session.modelLine());
-        refreshModelPickerState();
-        setText(panel, R.id.live_panel_latency, session.latencyLabel());
-        setText(panel, R.id.live_panel_context, session.contextLine());
-
-        styleChip(panel, R.id.live_chip_drive, session.getMode() == LiveAgentConfig.MODE_DRIVE, false, "操控");
-        styleChip(panel, R.id.live_chip_guide, session.getMode() == LiveAgentConfig.MODE_GUIDE, false, "讲解");
-        styleChip(panel, R.id.live_chip_annotations, session.isAnnotationsEnabled(), false,
-                session.isAnnotationsEnabled() ? "注释 ON" : "注释 OFF");
-        styleChip(panel, R.id.live_chip_proactive, session.isProactiveEnabled(), false,
-                session.isProactiveEnabled() ? "主动陪伴 ON" : "主动陪伴 OFF");
-        styleChip(panel, R.id.live_chip_thinking, session.isThinkingEnabled(), false,
-                session.isThinkingEnabled() ? "思考 ON" : "思考 OFF");
-
-        TextView user = panel.findViewById(R.id.live_panel_user);
-        String userText = session.getUserText();
-        if (user != null) {
-            if (!TextUtils.isEmpty(userText)) {
-                user.setText("你说 · " + userText);
-                user.setVisibility(View.VISIBLE);
+        View vadDot = panel.findViewById(R.id.live_vad_dot);
+        if (vadDot != null) {
+            vadDot.setBackgroundTintList(ColorStateList.valueOf(vadColor(session)));
+        }
+        TextView vadState = panel.findViewById(R.id.live_vad_state);
+        if (vadState != null) {
+            int vad = session.getVadState();
+            vadState.setText(session.vadStatusLabel());
+            if (vad == LiveAgentSession.VAD_STATE_ERROR) {
+                vadState.setTextColor(service.getColor(R.color.agent_error_text));
+            } else if (vad == LiveAgentSession.VAD_STATE_PAUSED || vad == LiveAgentSession.VAD_STATE_STOPPED) {
+                vadState.setTextColor(service.getColor(R.color.muted));
             } else {
-                user.setVisibility(View.GONE);
+                vadState.setTextColor(service.getColor(R.color.ink_soft));
             }
         }
-        TextView say = panel.findViewById(R.id.live_panel_say);
-        String companion = session.getCompanionText();
-        if (say != null) {
-            say.setText(TextUtils.isEmpty(companion)
-                    ? "我在。直接说你要做什么，我会边操作边圈出重点。" : companion);
-        }
-        TextView partial = panel.findViewById(R.id.live_panel_partial);
-        String partialText = session.getPartialText();
-        if (partial != null) {
-            if (!TextUtils.isEmpty(partialText)) {
-                partial.setText("正在听 · " + partialText);
-                partial.setVisibility(View.VISIBLE);
-            } else {
-                partial.setVisibility(View.GONE);
-            }
-        }
-        setText(panel, R.id.live_panel_status, session.detailLine());
 
-        TextView error = panel.findViewById(R.id.live_panel_error);
-        String errorText = session.getErrorText();
-        if (error != null) {
-            if (!TextUtils.isEmpty(errorText)) {
-                error.setText(errorText);
-                error.setVisibility(View.VISIBLE);
-            } else {
-                error.setVisibility(View.GONE);
-            }
-        }
-        View config = panel.findViewById(R.id.live_btn_config);
-        if (config != null) {
-            config.setVisibility(session.needsKey() ? View.VISIBLE : View.GONE);
-        }
-
-        View approval = panel.findViewById(R.id.live_panel_approval);
-        if (approval != null) {
+        TextView pause = panel.findViewById(R.id.live_btn_pause);
+        TextView stop = panel.findViewById(R.id.live_btn_stop);
+        if (pause != null && stop != null) {
             if (session.isApprovalPending()) {
-                approval.setVisibility(View.VISIBLE);
-                TextView approvalText = panel.findViewById(R.id.live_panel_approval_text);
-                if (approvalText != null) {
-                    approvalText.setText("需要你确认\n" + session.getApprovalText());
-                }
+                pause.setText("拒绝");
+                pause.setBackgroundResource(R.drawable.live_chip_bg);
+                pause.setTextColor(service.getColor(R.color.ink_soft));
+                stop.setText("允许");
+                stop.setBackgroundResource(R.drawable.live_chip_on_bg);
+                stop.setTextColor(service.getColor(R.color.cream));
             } else {
-                approval.setVisibility(View.GONE);
+                pause.setText(session.isPausedByUser() ? "继续" : "暂停");
+                pause.setBackgroundResource(R.drawable.live_chip_bg);
+                pause.setTextColor(service.getColor(R.color.ink_soft));
+                stop.setText("结束");
+                stop.setBackgroundResource(R.drawable.agent_control_stop_bg);
+                stop.setTextColor(service.getColor(R.color.cream));
             }
         }
+    }
 
-        TextView mic = panel.findViewById(R.id.live_btn_mic);
-        if (mic != null) {
-            String label = session.getMicLabel();
-            mic.setText(label);
-            boolean on = session.isVoiceActive();
-            mic.setBackgroundResource(on ? R.drawable.live_chip_on_bg : R.drawable.live_chip_bg);
-            mic.setTextColor(service.getColor(on ? R.color.cream : R.color.ink_soft));
-        }
-        TextView interrupt = panel.findViewById(R.id.live_btn_interrupt);
-        if (interrupt != null) {
-            boolean working = session.isTurnActive();
-            interrupt.setAlpha(working ? 1f : 0.55f);
-            interrupt.setText(working ? "取消当前" : "待命");
+    private static void resetTimelineViews() {
+        entryViews.clear();
+        renderedIds.clear();
+        userScrolledUp = false;
+        lastTailStamp = "";
+        lastEntryCount = -1;
+        if (panel != null) {
+            View container = panel.findViewById(R.id.live_panel_entries);
+            if (container instanceof ViewGroup) ((ViewGroup) container).removeAllViews();
         }
     }
 
-    private static void setText(View root, int id, String value) {
-        TextView view = root.findViewById(id);
-        if (view != null) view.setText(value == null ? "" : value);
+    private static void renderTimeline(View root, LiveAgentSession session) {
+        LinearLayout container = root.findViewById(R.id.live_panel_entries);
+        if (container == null) return;
+        List<LiveAgentSession.TimelineEntry> entries = session.timelineSnapshot();
+        boolean needReset = renderedIds.size() > entries.size();
+        if (!needReset) {
+            for (int i = 0; i < renderedIds.size(); i++) {
+                if (renderedIds.get(i) != entries.get(i).id) {
+                    needReset = true;
+                    break;
+                }
+            }
+        }
+        if (needReset) {
+            container.removeAllViews();
+            entryViews.clear();
+            renderedIds.clear();
+            lastTailStamp = "";
+            lastEntryCount = -1;
+        }
+        boolean appended = false;
+        for (LiveAgentSession.TimelineEntry entry : entries) {
+            EntryHolder holder = entryViews.get(entry.id);
+            if (holder == null) {
+                holder = createEntryHolder(container);
+                if (holder == null) continue;
+                entryViews.put(entry.id, holder);
+                container.addView(holder.root);
+                renderedIds.add(entry.id);
+                appended = true;
+            }
+            bindEntryHolder(holder, entry);
+        }
+        String tailStamp = "";
+        if (!entries.isEmpty()) {
+            LiveAgentSession.TimelineEntry tail = entries.get(entries.size() - 1);
+            String body = tail.body == null ? "" : tail.body;
+            String meta = tail.meta == null ? "" : tail.meta;
+            tailStamp = tail.id + "|" + tail.state + "|" + body.length() + "|" + meta.length();
+        }
+        boolean changed = appended || entries.size() != lastEntryCount || !tailStamp.equals(lastTailStamp);
+        lastTailStamp = tailStamp;
+        lastEntryCount = entries.size();
+        ScrollView scroll = root.findViewById(R.id.live_panel_scroll);
+        if (changed && scroll != null && !userScrolledUp) {
+            scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
+        }
     }
 
-    private static void styleChip(View root, int id, boolean on, boolean alert, String text) {
-        TextView chip = root.findViewById(id);
-        if (chip == null) return;
-        chip.setText(text);
-        chip.setBackgroundResource(on ? R.drawable.live_chip_on_bg
-                : (alert ? R.drawable.live_chip_alert_bg : R.drawable.live_chip_bg));
-        chip.setTextColor(service.getColor(on ? R.color.cream
-                : (alert ? R.color.agent_error_text : R.color.ink_soft)));
+    private static EntryHolder createEntryHolder(LinearLayout container) {
+        try {
+            View item = LayoutInflater.from(service).inflate(R.layout.live_entry_item, container, false);
+            EntryHolder holder = new EntryHolder();
+            holder.root = item;
+            holder.title = item.findViewById(R.id.live_entry_title);
+            holder.body = item.findViewById(R.id.live_entry_body);
+            holder.meta = item.findViewById(R.id.live_entry_meta);
+            return holder;
+        } catch (Exception error) {
+            Log.w(TAG, "Unable to inflate live transcript entry", error);
+            return null;
+        }
+    }
+
+    private static void bindEntryHolder(EntryHolder holder, LiveAgentSession.TimelineEntry entry) {
+        if (holder == null || entry == null || service == null) return;
+        String title = entry.title == null ? "" : entry.title;
+        String body = entry.body == null ? "" : entry.body;
+        String meta = entry.meta == null ? "" : entry.meta;
+        boolean running = entry.state == LiveAgentSession.TL_STATE_RUNNING;
+        boolean pending = entry.state == LiveAgentSession.TL_STATE_PENDING;
+        boolean error = entry.state == LiveAgentSession.TL_STATE_ERROR;
+        if (body.isEmpty() && running && entry.kind == LiveAgentSession.TL_THOUGHT) {
+            body = "思考中…";
+        }
+        if (meta.isEmpty()) {
+            if (running && entry.kind == LiveAgentSession.TL_TOOL) meta = "执行中…";
+            else if (pending) meta = "等待你确认…";
+        }
+        holder.title.setText(title);
+        holder.title.setVisibility(title.isEmpty() ? View.GONE : View.VISIBLE);
+        holder.body.setText(body);
+        holder.body.setVisibility(body.isEmpty() ? View.GONE : View.VISIBLE);
+        holder.meta.setText(meta);
+        holder.meta.setVisibility(meta.isEmpty() ? View.GONE : View.VISIBLE);
+
+        int titleColor = service.getColor(R.color.ink_soft);
+        int bodyColor = service.getColor(R.color.ink);
+        int metaColor = service.getColor(R.color.muted);
+        float bodySize = 15f;
+        switch (entry.kind) {
+            case LiveAgentSession.TL_USER:
+                titleColor = service.getColor(R.color.accent);
+                bodyColor = service.getColor(R.color.ink_soft);
+                bodySize = 14f;
+                break;
+            case LiveAgentSession.TL_THOUGHT:
+                titleColor = service.getColor(R.color.muted);
+                bodyColor = service.getColor(R.color.muted);
+                bodySize = 13f;
+                break;
+            case LiveAgentSession.TL_ASSISTANT:
+                titleColor = service.getColor(R.color.ink_soft);
+                bodyColor = service.getColor(R.color.ink);
+                bodySize = 16f;
+                break;
+            case LiveAgentSession.TL_TOOL:
+                titleColor = service.getColor(R.color.ink_soft);
+                bodyColor = service.getColor(R.color.ink_soft);
+                bodySize = 13.5f;
+                break;
+            case LiveAgentSession.TL_SYSTEM:
+            default:
+                titleColor = pending ? WARNING_COLOR : (error
+                        ? service.getColor(R.color.agent_error_text)
+                        : service.getColor(R.color.ink_soft));
+                bodyColor = service.getColor(R.color.ink_soft);
+                bodySize = 14f;
+                break;
+        }
+        if (error) {
+            titleColor = service.getColor(R.color.agent_error_text);
+            metaColor = service.getColor(R.color.agent_error_text);
+        }
+        if (pending) {
+            titleColor = WARNING_COLOR;
+            metaColor = WARNING_COLOR;
+        }
+        if (entry.kind == LiveAgentSession.TL_TOOL && !error && !running && !pending && !meta.isEmpty()) {
+            metaColor = service.getColor(R.color.agent_ok);
+        }
+        holder.title.setTextColor(titleColor);
+        holder.body.setTextColor(bodyColor);
+        holder.meta.setTextColor(metaColor);
+        holder.body.setTextSize(TypedValue.COMPLEX_UNIT_SP, bodySize);
     }
 
     private static int stateColor(LiveAgentSession session) {
@@ -1269,11 +1220,26 @@ final class LiveHudOverlay {
             case LiveAgentSession.UI_OBSERVING:
                 return service.getColor(R.color.accent);
             case LiveAgentSession.UI_APPROVAL:
-                return 0xFFC07A14;
+                return WARNING_COLOR;
             case LiveAgentSession.UI_ERROR:
                 return service.getColor(R.color.agent_error_text);
             case LiveAgentSession.UI_PAUSED:
             case LiveAgentSession.UI_CONNECTING:
+            default:
+                return service.getColor(R.color.muted);
+        }
+    }
+
+    private static int vadColor(LiveAgentSession session) {
+        switch (session.getVadState()) {
+            case LiveAgentSession.VAD_STATE_LISTENING:
+                return service.getColor(R.color.agent_ok);
+            case LiveAgentSession.VAD_STATE_SPEAKING:
+                return service.getColor(R.color.accent);
+            case LiveAgentSession.VAD_STATE_ERROR:
+                return service.getColor(R.color.agent_error_text);
+            case LiveAgentSession.VAD_STATE_PAUSED:
+            case LiveAgentSession.VAD_STATE_STOPPED:
             default:
                 return service.getColor(R.color.muted);
         }
@@ -1297,18 +1263,6 @@ final class LiveHudOverlay {
             return km != null && km.isKeyguardLocked();
         } catch (Exception error) {
             return false;
-        }
-    }
-
-    private static void hideKeyboard(View root) {
-        if (service == null || root == null) return;
-        try {
-            InputMethodManager imm = (InputMethodManager) service.getSystemService(Context.INPUT_METHOD_SERVICE);
-            View focus = root.findFocus();
-            if (imm != null && focus != null) {
-                imm.hideSoftInputFromWindow(focus.getWindowToken(), 0);
-            }
-        } catch (Throwable ignored) {
         }
     }
 

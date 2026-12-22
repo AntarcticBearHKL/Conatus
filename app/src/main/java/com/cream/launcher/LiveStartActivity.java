@@ -224,7 +224,7 @@ public final class LiveStartActivity extends Activity {
         if (requestCode == REQ_PERMISSIONS) {
             // Voice is optional: if mic is denied we continue in text + annotation mode.
             if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-                Toast.makeText(this, "未授权麦克风，将以文字和触摸模式运行", Toast.LENGTH_SHORT).show();
+                Toast.makeText(this, "未授权麦克风，无法语音输入", Toast.LENGTH_SHORT).show();
             }
             startLiveNow();
         }

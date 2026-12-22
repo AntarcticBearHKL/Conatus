@@ -50,7 +50,25 @@ final class LiveAgentSession {
     static final int UI_PAUSED = 6;
     static final int UI_ERROR = 7;
 
+    static final int VAD_STATE_STOPPED = 0;
+    static final int VAD_STATE_PAUSED = 1;
+    static final int VAD_STATE_LISTENING = 2;
+    static final int VAD_STATE_SPEAKING = 3;
+    static final int VAD_STATE_ERROR = 4;
+
+    static final int TL_USER = 1;
+    static final int TL_ASSISTANT = 2;
+    static final int TL_THOUGHT = 3;
+    static final int TL_TOOL = 4;
+    static final int TL_SYSTEM = 5;
+
+    static final int TL_STATE_DONE = 0;
+    static final int TL_STATE_RUNNING = 1;
+    static final int TL_STATE_ERROR = 2;
+    static final int TL_STATE_PENDING = 3;
+
     private static final long APPROVAL_TIMEOUT_SECONDS = 25L;
+    private static final int MAX_TIMELINE_ENTRIES = 80;
     private static final long FRAME_TICK_MS = 1000L;
     private static final long FRESH_FRAME_WAIT_MS = 150L;
     private static final int TOOL_OUTLINE_MAX_CHARS = 5200;
@@ -146,6 +164,26 @@ final class LiveAgentSession {
     private static final class ToolBatchTask {
         JSONArray calls;
         int epoch;
+        long[] entryIds;
+    }
+
+    /** One row in the compact live conversation panel (UI only, main thread). */
+    static final class TimelineEntry {
+        final long id;
+        final int kind;
+        String title;
+        String body;
+        String meta;
+        int state;
+
+        TimelineEntry(long id, int kind, String title, String body, String meta, int state) {
+            this.id = id;
+            this.kind = kind;
+            this.title = title == null ? "" : title;
+            this.body = body == null ? "" : body;
+            this.meta = meta == null ? "" : meta;
+            this.state = state;
+        }
     }
 
     private static final class ApprovalDecision {
@@ -160,6 +198,11 @@ final class LiveAgentSession {
     private final Deque<String> history = new ArrayDeque<>();
     private final ArrayDeque<UserInput> pendingInputs = new ArrayDeque<>();
     private final JSONArray modelHistory = new JSONArray();
+    private final List<TimelineEntry> timeline = new ArrayList<>();
+    private long nextTimelineId = 1L;
+    private TimelineEntry activeThoughtEntry;
+    private TimelineEntry activeAssistantEntry;
+    private TimelineEntry approvalTimelineEntry;
 
     private volatile boolean active;
     private volatile LiveAgentConfig.Config config = new LiveAgentConfig.Config();
@@ -174,8 +217,11 @@ final class LiveAgentSession {
     private volatile int mode = LiveAgentConfig.MODE_DRIVE;
     private volatile boolean annotationsEnabled = true;
     private volatile boolean proactiveEnabled = true;
-    private volatile boolean thinkingEnabled = false;
+    private volatile boolean thinkingEnabled = true;
     private volatile boolean micMuted = false;
+    private volatile boolean pausedByUser = false;
+    private volatile boolean vadSpeaking = false;
+    private long vadSpeechStartedAt = 0L;
 
     private volatile int uiState = UI_CONNECTING;
     private volatile String companionText = "我在。直接说话，我会看着屏幕帮你操作。";
@@ -227,6 +273,15 @@ final class LiveAgentSession {
         }
     };
 
+    private final Runnable vadTicker = new Runnable() {
+        @Override
+        public void run() {
+            if (!active || !vadSpeaking) return;
+            notifyHudOnly();
+            main.postDelayed(this, 120L);
+        }
+    };
+
     private final LiveVadRecorder.Listener vadListener = new LiveVadRecorder.Listener() {
         @Override
         public void onUtterance(byte[] wav, long durationMs) {
@@ -239,25 +294,35 @@ final class LiveAgentSession {
         public void onSpeechState(boolean speaking) {
             main.post(() -> {
                 if (!active) return;
-                if (speaking) {
-                    statusDetail = "正在听你说…";
-                    partialText = "正在收音…";
-                    if (screen != null) screen.requestCaptureNow(true);
+                if (pausedByUser || ownUiForeground || !screenInteractive) {
+                    vadSpeaking = false;
+                    main.removeCallbacks(vadTicker);
                     notifyHudOnly();
+                    return;
+                }
+                vadSpeaking = speaking;
+                main.removeCallbacks(vadTicker);
+                if (speaking) {
+                    vadSpeechStartedAt = SystemClock.uptimeMillis();
+                    statusDetail = "正在听你说…";
+                    if (screen != null) screen.requestCaptureNow(true);
+                    main.postDelayed(vadTicker, 120L);
                 } else {
-                    if (partialText != null && partialText.startsWith("正在收音")) partialText = "";
                     if (!requestActive && !toolBatchActive && uiState == UI_LISTENING) {
                         statusDetail = "在听你说";
                     }
-                    notifyHudOnly();
                 }
+                notifyHudOnly();
             });
         }
 
         @Override
         public void onError(String message) {
             if (!active) return;
-            audioNotice = message == null ? "" : message;
+            String notice = message == null ? "" : message.trim();
+            boolean first = notice.isEmpty() || audioNotice == null || audioNotice.isEmpty();
+            audioNotice = notice;
+            if (!notice.isEmpty() && first) addErrorEntry(notice);
             notifyHudOnly();
         }
     };
@@ -281,6 +346,16 @@ final class LiveAgentSession {
         if (active) return;
         active = true;
         config = LiveAgentConfig.resolve(app);
+        timeline.clear();
+        nextTimelineId = 1L;
+        activeThoughtEntry = null;
+        activeAssistantEntry = null;
+        approvalTimelineEntry = null;
+        pausedByUser = false;
+        vadSpeaking = false;
+        audioNotice = "";
+        errorText = "";
+        partialText = "";
         loadPreferences();
         actionExecutor = Executors.newSingleThreadExecutor(r -> {
             Thread t = new Thread(r, "prism-live-tools");
@@ -293,6 +368,7 @@ final class LiveAgentSession {
 
         behaviorIfLocked();
         companionText = "我在。直接说话，我会看着屏幕帮你操作。";
+        addTimeline(TL_ASSISTANT, "棱跃", companionText, "", TL_STATE_DONE);
         AgentRuntime runtime = AgentRuntime.get(app);
         mirror = runtime.getOrCreateRun(taskId, "");
         mirror.beginLiveMirror("");
@@ -304,6 +380,7 @@ final class LiveAgentSession {
             statusDetail = errorText;
             uiState = UI_ERROR;
             latencyState = "未配置";
+            addErrorEntry(errorText);
         } else if (isMediaPaused()) {
             uiState = UI_PAUSED;
             statusDetail = "已暂停 · 回到其他应用后继续";
@@ -335,13 +412,19 @@ final class LiveAgentSession {
     }
 
     private void loadPreferences() {
+        // The compact panel has no feature toggles: every capability is on by default.
         android.content.SharedPreferences prefs = LiveAgentConfig.prefs(app);
-        mode = prefs.getInt(LiveAgentConfig.PREF_LAST_MODE, LiveAgentConfig.MODE_DRIVE)
-                == LiveAgentConfig.MODE_GUIDE ? LiveAgentConfig.MODE_GUIDE : LiveAgentConfig.MODE_DRIVE;
-        annotationsEnabled = prefs.getBoolean(LiveAgentConfig.PREF_ANNOTATIONS, true);
-        proactiveEnabled = prefs.getBoolean(LiveAgentConfig.PREF_PROACTIVE, true);
-        thinkingEnabled = prefs.getBoolean(LiveAgentConfig.PREF_THINKING, false);
+        mode = LiveAgentConfig.MODE_DRIVE;
+        annotationsEnabled = true;
+        proactiveEnabled = true;
+        thinkingEnabled = true;
         micMuted = false;
+        prefs.edit()
+                .putInt(LiveAgentConfig.PREF_LAST_MODE, mode)
+                .putBoolean(LiveAgentConfig.PREF_ANNOTATIONS, true)
+                .putBoolean(LiveAgentConfig.PREF_PROACTIVE, true)
+                .putBoolean(LiveAgentConfig.PREF_THINKING, true)
+                .apply();
     }
 
     private boolean isTextModel(String modelId) {
@@ -358,7 +441,7 @@ final class LiveAgentSession {
             return "Live Provider 未配置 API Key。请在 设置 → Live Provider 填写 Google AI Studio (Gemini) API Key，或点「填写 Key」。";
         }
         if (!config.hasModel()) {
-            return "未选择 Live 模型。请点 HUD 的模型名称选择 Gemini Helium / Gemini 3.5 Flash-Lite，或在 设置 → Live Provider 中启用模型。";
+            return "未选择 Live 模型。请在 设置 → Live Provider 启用 Gemini 文本模型（如 gemini-helium）。";
         }
         if (!config.isGoogle()) {
             return "Live 模式仅支持 Google Live Provider（Gemini API）。请在 设置 → Live Provider 使用 Google。";
@@ -386,6 +469,7 @@ final class LiveAgentSession {
             statusDetail = errorText;
             uiState = UI_ERROR;
             latencyState = "未配置";
+            addErrorEntry(errorText);
             notifyState();
             return;
         }
@@ -449,10 +533,16 @@ final class LiveAgentSession {
         boolean wasActive = active;
         active = false;
         main.removeCallbacks(frameTicker);
+        main.removeCallbacks(vadTicker);
         actionEpoch++;
         resolveApprovalInternal(false);
         pendingInputs.clear();
         pendingModelContinuation = false;
+        pausedByUser = false;
+        vadSpeaking = false;
+        activeThoughtEntry = null;
+        activeAssistantEntry = null;
+        approvalTimelineEntry = null;
         if (modelClient != null) {
             try {
                 modelClient.close();
@@ -651,10 +741,106 @@ final class LiveAgentSession {
         LiveSessionService.updateStatus(statusLabel());
     }
 
+    // ------------------------------------------------------------------ compact transcript / VAD
+
+    private TimelineEntry addTimeline(int kind, String title, String body, String meta, int state) {
+        TimelineEntry entry = new TimelineEntry(nextTimelineId++, kind, title, body, meta, state);
+        timeline.add(entry);
+        while (timeline.size() > MAX_TIMELINE_ENTRIES) {
+            TimelineEntry removed = timeline.remove(0);
+            if (removed == activeThoughtEntry) activeThoughtEntry = null;
+            if (removed == activeAssistantEntry) activeAssistantEntry = null;
+            if (removed == approvalTimelineEntry) approvalTimelineEntry = null;
+        }
+        return entry;
+    }
+
+    private void addErrorEntry(String message) {
+        String text = message == null ? "" : message.trim();
+        if (text.isEmpty()) return;
+        if (!timeline.isEmpty()) {
+            TimelineEntry last = timeline.get(timeline.size() - 1);
+            if (last.kind == TL_SYSTEM && last.state == TL_STATE_ERROR && text.equals(last.body)) return;
+        }
+        addTimeline(TL_SYSTEM, "错误", text, "", TL_STATE_ERROR);
+    }
+
+    private TimelineEntry findTimelineEntry(long id) {
+        if (id <= 0L) return null;
+        for (int i = timeline.size() - 1; i >= 0; i -= 1) {
+            TimelineEntry entry = timeline.get(i);
+            if (entry.id == id) return entry;
+        }
+        return null;
+    }
+
+    private void updateToolEntry(long entryId, String summary, boolean ok) {
+        TimelineEntry entry = findTimelineEntry(entryId);
+        if (entry == null) return;
+        String text = summary == null ? "" : summary.trim();
+        entry.meta = (ok ? "→ " : "✕ ") + text;
+        entry.state = ok ? TL_STATE_DONE : TL_STATE_ERROR;
+        notifyHudOnly();
+    }
+
+    private void finishStreamingEntries(String note) {
+        if (activeThoughtEntry != null) {
+            if (activeThoughtEntry.body == null || activeThoughtEntry.body.trim().isEmpty()) {
+                activeThoughtEntry.body = note == null || note.isEmpty() ? "（无可见思考内容）" : note;
+            }
+            activeThoughtEntry.state = TL_STATE_DONE;
+            activeThoughtEntry = null;
+        }
+        if (activeAssistantEntry != null) {
+            activeAssistantEntry.state = TL_STATE_DONE;
+            activeAssistantEntry = null;
+        }
+    }
+
+    List<TimelineEntry> timelineSnapshot() {
+        return new ArrayList<>(timeline);
+    }
+
+    int getVadState() {
+        if (!active) return VAD_STATE_STOPPED;
+        if (pausedByUser || ownUiForeground || !screenInteractive) return VAD_STATE_PAUSED;
+        if (audioNotice != null && !audioNotice.trim().isEmpty()) return VAD_STATE_ERROR;
+        if (recorder == null || !recorder.isRunning()) return VAD_STATE_STOPPED;
+        if (recorder.isMuted()) return VAD_STATE_PAUSED;
+        if (vadSpeaking) return VAD_STATE_SPEAKING;
+        return VAD_STATE_LISTENING;
+    }
+
+    String vadStatusLabel() {
+        switch (getVadState()) {
+            case VAD_STATE_LISTENING:
+                return "VAD · 正在监听";
+            case VAD_STATE_SPEAKING: {
+                long elapsed = Math.max(0L, SystemClock.uptimeMillis() - vadSpeechStartedAt);
+                return "VAD · 收音中 " + String.format(Locale.ROOT, "%.1fs", elapsed / 1000f);
+            }
+            case VAD_STATE_ERROR:
+                return "VAD · 麦克风不可用";
+            case VAD_STATE_PAUSED:
+                return "VAD · 已暂停";
+            case VAD_STATE_STOPPED:
+            default:
+                return "VAD · 未启动";
+        }
+    }
+
+    boolean isPausedByUser() {
+        return pausedByUser;
+    }
+
     private void refreshUiState() {
         if (!active) return;
         if (approvalPending) {
             uiState = UI_APPROVAL;
+            return;
+        }
+        if (pausedByUser) {
+            uiState = UI_PAUSED;
             return;
         }
         if (!screenInteractive || ownUiForeground) {
@@ -730,8 +916,49 @@ final class LiveAgentSession {
     void onMicButtonPressed() {
         micMuted = !micMuted;
         updateMediaPolicy();
-        statusDetail = micMuted ? "麦克风已静音 · 仍可打字或继续当前任务" : "麦克风已开启";
+        statusDetail = micMuted ? "麦克风已静音" : "麦克风已开启";
         notifyState();
+    }
+
+    /** The panel's single pause/resume control. Pausing stops listening and the current turn. */
+    void togglePauseByUser() {
+        main.post(() -> {
+            if (!active) return;
+            if (pausedByUser) {
+                pausedByUser = false;
+                errorText = "";
+                statusDetail = "在听你说";
+                if (screen != null) screen.requestCaptureNow(true);
+            } else {
+                pausedByUser = true;
+                actionEpoch++;
+                resolveApprovalInternal(false);
+                if (approvalPending || approvalTimelineEntry != null) {
+                    approvalPending = false;
+                    approvalText = "";
+                    if (approvalTimelineEntry != null) {
+                        approvalTimelineEntry.meta = "→ 已取消";
+                        approvalTimelineEntry.state = TL_STATE_ERROR;
+                        approvalTimelineEntry = null;
+                    }
+                }
+                pendingInputs.clear();
+                pendingModelContinuation = false;
+                if (requestActive) {
+                    requestActive = false;
+                    if (modelClient != null) modelClient.cancel();
+                }
+                finishStreamingEntries("已暂停，当前生成已停止");
+                vadSpeaking = false;
+                main.removeCallbacks(vadTicker);
+                LiveAnnotationOverlay.clear();
+                errorText = "";
+                statusDetail = "已暂停";
+            }
+            updateMediaPolicy();
+            refreshUiState();
+            notifyState();
+        });
     }
 
     void markHudCollapsedForCleanFrame() {
@@ -762,6 +989,7 @@ final class LiveAgentSession {
             errorText = configErrorText();
             statusDetail = errorText;
             uiState = UI_ERROR;
+            addErrorEntry(errorText);
             notifyState();
             return;
         }
@@ -769,6 +997,7 @@ final class LiveAgentSession {
         input.text = text;
         input.createdAt = System.currentTimeMillis();
         pendingInputs.addLast(input);
+        addTimeline(TL_USER, "你", text, "", TL_STATE_DONE);
         userText = text;
         partialText = "";
         errorText = "";
@@ -788,21 +1017,25 @@ final class LiveAgentSession {
     }
 
     private void handleVoiceUtterance(byte[] wav, long durationMs) {
-        if (!active || wav == null || wav.length <= 44) return;
+        if (!active || pausedByUser || wav == null || wav.length <= 44) return;
         if (needsConfig()) reloadConfig();
         if (needsConfig()) {
             errorText = configErrorText();
             statusDetail = errorText;
             uiState = UI_ERROR;
+            addErrorEntry(errorText);
             notifyState();
             return;
         }
+        boolean queued = requestActive || toolBatchActive;
         UserInput input = new UserInput();
         input.wav = wav;
         input.durationMs = durationMs;
         input.createdAt = System.currentTimeMillis();
         pendingInputs.addLast(input);
         String seconds = String.format(Locale.ROOT, "%.1f", durationMs / 1000f);
+        addTimeline(TL_USER, "你", "语音输入 · " + seconds + " 秒" + (queued ? " · 已排队" : ""),
+                "", TL_STATE_DONE);
         userText = "语音输入 " + seconds + " 秒";
         partialText = "";
         errorText = "";
@@ -832,11 +1065,12 @@ final class LiveAgentSession {
     // ------------------------------------------------------------------ steering/queue loop
 
     private void pump() {
-        if (!active || requestActive || toolBatchActive || approvalPending) return;
+        if (!active || pausedByUser || requestActive || toolBatchActive || approvalPending) return;
         if (needsConfig()) {
             errorText = configErrorText();
             statusDetail = errorText;
             uiState = UI_ERROR;
+            addErrorEntry(errorText);
             notifyState();
             return;
         }
@@ -899,11 +1133,12 @@ final class LiveAgentSession {
     }
 
     private void sendModelRequest() {
-        if (!active || requestActive || toolBatchActive) return;
+        if (!active || pausedByUser || requestActive || toolBatchActive) return;
         if (needsConfig()) {
             errorText = configErrorText();
             statusDetail = errorText;
             uiState = UI_ERROR;
+            addErrorEntry(errorText);
             notifyState();
             return;
         }
@@ -913,6 +1148,12 @@ final class LiveAgentSession {
         errorText = "";
         companionText = "";
         currentModelText = "";
+        activeThoughtEntry = null;
+        activeAssistantEntry = null;
+        lastTextNotifyAt = 0L;
+        if (thinkingEnabled) {
+            activeThoughtEntry = addTimeline(TL_THOUGHT, "思考", "", "", TL_STATE_RUNNING);
+        }
         lastRequestStartedAt = SystemClock.uptimeMillis();
         lastTurnUiAt = 0L;
         statusDetail = "正在理解…";
@@ -926,8 +1167,26 @@ final class LiveAgentSession {
             public void onTextDelta(String delta) {
                 if (!active || !requestActive || delta == null || delta.isEmpty()) return;
                 currentModelText += delta;
+                if (activeAssistantEntry == null) {
+                    activeAssistantEntry = addTimeline(TL_ASSISTANT, "棱跃", "", "", TL_STATE_RUNNING);
+                }
+                activeAssistantEntry.body = activeAssistantEntry.body + delta;
                 companionText = currentModelText.trim();
                 statusDetail = "正在回应…";
+                long now = SystemClock.uptimeMillis();
+                if (now - lastTextNotifyAt >= 70L) {
+                    lastTextNotifyAt = now;
+                    notifyHudOnly();
+                }
+            }
+
+            @Override
+            public void onThoughtDelta(String delta) {
+                if (!active || !requestActive || delta == null || delta.isEmpty()) return;
+                if (activeThoughtEntry == null) {
+                    activeThoughtEntry = addTimeline(TL_THOUGHT, "思考", "", "", TL_STATE_RUNNING);
+                }
+                activeThoughtEntry.body = activeThoughtEntry.body + delta;
                 long now = SystemClock.uptimeMillis();
                 if (now - lastTextNotifyAt >= 70L) {
                     lastTextNotifyAt = now;
@@ -952,14 +1211,31 @@ final class LiveAgentSession {
                 } catch (Throwable error) {
                     Log.w(TAG, "Unable to append model history", error);
                 }
+                if (activeThoughtEntry != null) {
+                    if (activeThoughtEntry.body == null || activeThoughtEntry.body.trim().isEmpty()) {
+                        activeThoughtEntry.body = "模型未返回可见思考内容";
+                    }
+                    activeThoughtEntry.state = TL_STATE_DONE;
+                    activeThoughtEntry = null;
+                }
                 String finalText = text == null ? "" : text.trim();
                 if (!finalText.isEmpty()) {
+                    if (activeAssistantEntry == null) {
+                        activeAssistantEntry = addTimeline(TL_ASSISTANT, "棱跃", finalText, "", TL_STATE_DONE);
+                    } else {
+                        activeAssistantEntry.body = finalText;
+                        activeAssistantEntry.state = TL_STATE_DONE;
+                    }
                     companionText = finalText;
                     remember("棱跃: " + clip(finalText, 90));
                     if (mirror != null) mirror.appendLiveCompanion(finalText);
                 } else if (currentModelText != null && !currentModelText.trim().isEmpty()) {
                     companionText = currentModelText.trim();
+                    if (activeAssistantEntry != null) activeAssistantEntry.state = TL_STATE_DONE;
+                } else if (activeAssistantEntry != null) {
+                    activeAssistantEntry.state = TL_STATE_DONE;
                 }
+                activeAssistantEntry = null;
                 int calls = functionCalls == null ? 0 : functionCalls.length();
                 Log.i(TAG, "request complete ms=" + elapsed + " textChars=" + finalText.length()
                         + " functionCalls=" + calls + " history=" + modelHistory.length()
@@ -967,8 +1243,7 @@ final class LiveAgentSession {
                 if (calls > 0) {
                     startToolBatch(functionCalls);
                 } else {
-                    if (finalText.isEmpty()) statusDetail = "在听你说";
-                    else statusDetail = "在听你说";
+                    statusDetail = "在听你说";
                     refreshUiState();
                     notifyState();
                     if (!pendingInputs.isEmpty()) schedulePump(0L);
@@ -984,6 +1259,18 @@ final class LiveAgentSession {
                 statusDetail = errorText;
                 latencyState = "本地 VAD · 出错";
                 uiState = UI_ERROR;
+                if (activeThoughtEntry != null) {
+                    if (activeThoughtEntry.body == null || activeThoughtEntry.body.trim().isEmpty()) {
+                        activeThoughtEntry.body = "思考已中断";
+                    }
+                    activeThoughtEntry.state = TL_STATE_ERROR;
+                    activeThoughtEntry = null;
+                }
+                if (activeAssistantEntry != null) {
+                    activeAssistantEntry.state = TL_STATE_ERROR;
+                    activeAssistantEntry = null;
+                }
+                addErrorEntry(errorText);
                 Log.w(TAG, "request error (" + consecutiveErrors + "): " + errorText);
                 notifyState();
                 if (!pendingInputs.isEmpty() && consecutiveErrors <= 1) {
@@ -997,6 +1284,7 @@ final class LiveAgentSession {
             public void onCanceled() {
                 if (!active) return;
                 requestActive = false;
+                finishStreamingEntries("已取消当前生成");
                 refreshUiState();
                 notifyHudOnly();
             }
@@ -1017,10 +1305,21 @@ final class LiveAgentSession {
         toolBatchActive = true;
         uiState = UI_ACTING;
         statusDetail = "正在操作…";
-        notifyState();
         ToolBatchTask task = new ToolBatchTask();
         task.calls = functionCalls;
         task.epoch = actionEpoch;
+        task.entryIds = new long[functionCalls.length()];
+        for (int i = 0; i < functionCalls.length(); i += 1) {
+            JSONObject call = functionCalls.optJSONObject(i);
+            if (call == null) continue;
+            String name = call.optString("name", "");
+            JSONObject args = call.optJSONObject("args");
+            String title = "工具 · " + (name.isEmpty() ? "未知" : name);
+            String body = describeToolCall(name, args);
+            TimelineEntry entry = addTimeline(TL_TOOL, title, body, "", TL_STATE_RUNNING);
+            task.entryIds[i] = entry.id;
+        }
+        notifyState();
         ExecutorService executor = actionExecutor;
         if (executor == null || executor.isShutdown()) {
             toolBatchActive = false;
@@ -1081,8 +1380,14 @@ final class LiveAgentSession {
             } catch (Throwable error) {
                 Log.w(TAG, "Unable to build functionResponse", error);
             }
-            Log.i(TAG, "tool result name=" + name + " ok=" + (result != null && result.optBoolean("ok", false))
-                    + " summary=" + (result == null ? "" : clip(result.optString("summary", ""), 120)));
+            final long entryId = task.entryIds != null && i < task.entryIds.length ? task.entryIds[i] : 0L;
+            final boolean toolOk = result != null && result.optBoolean("ok", false);
+            final String toolSummary = result == null ? "" : result.optString("summary", "");
+            if (entryId > 0L) {
+                main.post(() -> updateToolEntry(entryId, toolSummary, toolOk));
+            }
+            Log.i(TAG, "tool result name=" + name + " ok=" + toolOk
+                    + " summary=" + clip(toolSummary, 120));
         }
         final JSONArray finalResponses = responses;
         main.post(() -> onToolBatchFinished(task, finalResponses));
@@ -1119,6 +1424,16 @@ final class LiveAgentSession {
         notifyHudOnly();
         if (!pendingInputs.isEmpty()) schedulePump(FRESH_FRAME_WAIT_MS);
         else pump();
+    }
+
+    private static String describeToolCall(String name, JSONObject args) {
+        if ("get_screen".equals(name)) return "读取当前屏幕";
+        if ("act".equals(name)) {
+            String command = args == null ? "" : args.optString("command", "").trim();
+            return command.isEmpty() ? "（空命令）" : command;
+        }
+        if (args == null || args.length() == 0) return "…";
+        return args.toString();
     }
 
     private void trimHistory() {
@@ -1163,7 +1478,7 @@ final class LiveAgentSession {
                 requestActive = false;
                 if (modelClient != null) modelClient.cancel();
             }
-            if (partialText != null && partialText.startsWith("正在收音")) partialText = "";
+            finishStreamingEntries("已取消当前生成");
             statusDetail = "已取消当前生成 · 在听你说";
             errorText = "";
             refreshUiState();
@@ -1177,6 +1492,11 @@ final class LiveAgentSession {
             approvalDecision = allow;
             approvalPending = false;
             approvalText = "";
+            if (approvalTimelineEntry != null) {
+                approvalTimelineEntry.meta = allow ? "→ 已允许" : "→ 已取消";
+                approvalTimelineEntry.state = allow ? TL_STATE_DONE : TL_STATE_ERROR;
+                approvalTimelineEntry = null;
+            }
             CountDownLatch latch = pendingApprovalLatch;
             if (latch != null) latch.countDown();
             if (allow) {
@@ -1227,15 +1547,20 @@ final class LiveAgentSession {
         if (!active) return;
         if (own) {
             resolveApprovalInternal(false);
+            vadSpeaking = false;
+            main.removeCallbacks(vadTicker);
             LiveAnnotationOverlay.setVisible(false);
             uiState = UI_PAUSED;
             statusDetail = "已暂停 · 回到其他应用后继续";
         } else {
-            if (screenInteractive) {
+            if (pausedByUser) {
+                uiState = UI_PAUSED;
+                statusDetail = "已暂停";
+            } else if (screenInteractive) {
                 uiState = needsConfig() ? UI_ERROR : UI_LISTENING;
                 if (!needsConfig()) statusDetail = "已恢复 · 在听你说";
             }
-            if (screen != null) screen.requestCaptureNow(true);
+            if (screen != null && !pausedByUser) screen.requestCaptureNow(true);
         }
         updateMediaPolicy();
         refreshUiState();
@@ -1248,8 +1573,13 @@ final class LiveAgentSession {
         if (!active) return;
         if (!interactive) {
             resolveApprovalInternal(false);
+            vadSpeaking = false;
+            main.removeCallbacks(vadTicker);
             uiState = UI_PAUSED;
             statusDetail = "屏幕已锁定 · 实时会话暂停";
+        } else if (pausedByUser) {
+            uiState = UI_PAUSED;
+            statusDetail = "已暂停";
         } else if (!ownUiForeground) {
             uiState = needsConfig() ? UI_ERROR : UI_LISTENING;
             if (!needsConfig()) statusDetail = "已恢复 · 在听你说";
@@ -1276,7 +1606,7 @@ final class LiveAgentSession {
     }
 
     private boolean isMediaPaused() {
-        return !active || ownUiForeground || !screenInteractive;
+        return !active || pausedByUser || ownUiForeground || !screenInteractive;
     }
 
     private void updateMediaPolicy() {
@@ -1286,6 +1616,10 @@ final class LiveAgentSession {
         if (rec != null) {
             rec.setPaused(paused);
             rec.setMuted(micMuted);
+        }
+        if (paused) {
+            vadSpeaking = false;
+            main.removeCallbacks(vadTicker);
         }
         LiveAnnotationOverlay.setVisible(active && annotationsEnabled && !paused);
     }
@@ -1479,7 +1813,6 @@ final class LiveAgentSession {
         long hold = 700L + Math.max(0, action.ms > 0 ? action.ms
                 : (LiveDsl.TYPE.equals(action.kind) ? 350 : 160));
         suppressHumanTouchUntil = Math.max(suppressHumanTouchUntil, SystemClock.uptimeMillis() + hold);
-        LiveHudOverlay.setGesturePassThrough(true);
         try {
             switch (action.kind) {
                 case LiveDsl.TAP: {
@@ -1578,7 +1911,8 @@ final class LiveAgentSession {
                     break;
             }
         } finally {
-            LiveHudOverlay.setGesturePassThrough(false);
+            // Pass-through is held by CreamAccessibilityService until the injected
+            // gesture completes (or its hard timeout), so taps under the HUD work.
         }
         settleAfterAction(settleMs, task.epoch, openedPackage);
         CreamAccessibilityService.Snapshot after = null;
@@ -1728,7 +2062,8 @@ final class LiveAgentSession {
             Thread.currentThread().interrupt();
         }
         if (pendingApprovalLatch == latch) pendingApprovalLatch = null;
-        main.post(() -> hideApprovalOnMain(latch));
+        final boolean timedOut = decision.timeout;
+        main.post(() -> hideApprovalOnMain(latch, timedOut));
         decision.allowed = !decision.timeout && approvalDecision && active && epoch == actionEpoch;
         return decision;
     }
@@ -1743,13 +2078,26 @@ final class LiveAgentSession {
         approvalText = reason;
         uiState = UI_APPROVAL;
         statusDetail = "等待你确认…";
+        if (approvalTimelineEntry == null) {
+            approvalTimelineEntry = addTimeline(TL_SYSTEM, "需要确认", reason, "", TL_STATE_PENDING);
+        } else {
+            approvalTimelineEntry.title = "需要确认";
+            approvalTimelineEntry.body = reason;
+            approvalTimelineEntry.meta = "";
+            approvalTimelineEntry.state = TL_STATE_PENDING;
+        }
         notifyState();
     }
 
-    private void hideApprovalOnMain(CountDownLatch latch) {
+    private void hideApprovalOnMain(CountDownLatch latch, boolean timedOut) {
         if (pendingApprovalLatch != null && pendingApprovalLatch != latch) return;
         approvalPending = false;
         approvalText = "";
+        if (approvalTimelineEntry != null) {
+            approvalTimelineEntry.meta = timedOut ? "→ 确认超时，已取消" : "→ 已取消";
+            approvalTimelineEntry.state = TL_STATE_ERROR;
+            approvalTimelineEntry = null;
+        }
         refreshUiState();
         if (active) notifyHudOnly();
     }
@@ -1994,8 +2342,8 @@ final class LiveAgentSession {
         sb.append("你是「棱跃」（PRISM DIVE），运行在 Android 手机上的实时屏幕伙伴，通过 ")
                 .append(provider).append(" 的 ").append(model)
                 .append(" 处理用户输入并返回文字与工具调用。\n");
-        sb.append("用户每次会发送一段语音（audio/wav）或文字，并附带一张当前手机屏幕截图。你能直接听懂语音内容、看懂屏幕画面；你只输出文字和工具调用，不需要生成语音。请用自然、简短的中文回应（跟随用户语言），像坐在旁边的搭档；每次回应尽量 1–2 句，不要念坐标、eid、JSON 或内部规则。\n");
-        sb.append("如果用户在你处理期间补充了新的语音或文字，系统不会取消正在执行的工具；它会先把真实工具结果写回历史，再把新语音/文字和最新屏幕画面一起发给你，请把工具结果和新指令一起考虑。你只需要根据最新输入继续。\n");
+        sb.append("用户只能通过语音与你交流（面板没有文字输入框），每次会发送一段语音（audio/wav）并附带一张当前手机屏幕截图。你能直接听懂语音内容、看懂屏幕画面；你只输出文字、思考摘要和工具调用，不需要生成语音。请用自然、简短的中文回应（跟随用户语言），像坐在旁边的搭档；每次回应尽量 1–2 句，不要念坐标、eid、JSON 或内部规则。不要要求用户打字、发文字或点击面板上的其它按钮；需要停下时用户会自己点暂停或结束。屏幕上的悬浮面板/悬浮球对你完全不可见（截图与无障碍树都不包含它们），也不要假设屏幕上有面板内容。\n");
+        sb.append("如果用户在你处理期间补充了新的语音，系统不会取消正在执行的工具；它会先把真实工具结果写回历史，再把新语音和最新屏幕画面一起发给你，请把工具结果和新指令一起考虑。你只需要根据最新输入继续。\n");
         sb.append("\n【屏幕与工具】\n");
         sb.append("你看到的截图是当前屏幕，但精确点击需要无障碍元素 id（eid）。你可以调用两个工具：\n");
         sb.append("- get_screen：读取当前前台应用和最新无障碍树（每行形如 e12*|Button|设置|[x,y]，坐标为 0–1000，* 可点击、~ 可输入、% 可滚动）。\n");

@@ -630,6 +630,10 @@ public final class CreamAccessibilityService extends AccessibilityService {
         } catch (Throwable ignored) {
         }
         String self = getPackageName();
+        boolean homeVisible = MainActivity.isHomeVisible();
+        boolean realOwnUi = AgentOverlayActivity.isShowing() || LiveStartActivity.isShowing()
+                || ProviderSettingsActivity.isShowing()
+                || (MainActivity.isShowing() && !homeVisible);
         if (root != null) {
             CharSequence pkg = null;
             try {
@@ -639,16 +643,15 @@ public final class CreamAccessibilityService extends AccessibilityService {
             if (pkg != null && !self.contentEquals(pkg)) return root;
             // A real PRISM DIVE activity in front (launcher, quick chat, consent,
             // provider settings) is the genuine screen and must stay visible to
-            // snapshots. Only the bare accessibility overlay (focusable HUD panel)
-            // needs to look through to the app underneath.
-            if (MainActivity.isShowing() || AgentOverlayActivity.isShowing()
-                    || LiveStartActivity.isShowing() || ProviderSettingsActivity.isShowing()) {
-                return root;
-            }
+            // snapshots. Bare accessibility overlays (live ball/panel/scrim and
+            // annotations) share our package but are never part of the target UI.
+            if (realOwnUi) return root;
         }
         try {
             List<AccessibilityWindowInfo> windows = getWindows();
             if (windows != null) {
+                AccessibilityNodeInfo best = null;
+                int bestScore = Integer.MIN_VALUE;
                 for (AccessibilityWindowInfo window : windows) {
                     if (window == null || window.getType() != AccessibilityWindowInfo.TYPE_APPLICATION) {
                         continue;
@@ -658,10 +661,20 @@ public final class CreamAccessibilityService extends AccessibilityService {
                         candidate = window.getRoot();
                         if (candidate == null) continue;
                         CharSequence pkg = candidate.getPackageName();
-                        if (pkg != null && !self.contentEquals(pkg)) return candidate;
+                        if (pkg == null) continue;
+                        boolean ownPackage = self.contentEquals(pkg);
+                        // The launcher home is a valid live target, but only through its
+                        // real activity window, never through floating overlays.
+                        if (ownPackage && !homeVisible) continue;
+                        int score = (window.isActive() ? 4 : 0) + (window.isFocused() ? 2 : 0);
+                        if (score > bestScore) {
+                            bestScore = score;
+                            best = candidate;
+                        }
                     } catch (Throwable ignored) {
                     }
                 }
+                if (best != null) return best;
             }
         } catch (Throwable ignored) {
         }
@@ -966,7 +979,9 @@ public final class CreamAccessibilityService extends AccessibilityService {
      * then restore blocking as soon as the gesture ends.
      */
     private boolean dispatchAgentGesture(GestureDescription gesture, long durationMs) {
-        if (!AgentControlOverlay.isActive()) {
+        final boolean controlActive = AgentControlOverlay.isActive();
+        final boolean liveActive = LiveAgentSession.isSessionActive();
+        if (!controlActive && !liveActive) {
             try {
                 return dispatchGesture(gesture, null, null);
             } catch (RuntimeException error) {
@@ -974,10 +989,12 @@ public final class CreamAccessibilityService extends AccessibilityService {
             }
         }
         final int token = ++gesturePassToken;
-        AgentControlOverlay.setAgentGesturePassThrough(true);
+        if (controlActive) AgentControlOverlay.setAgentGesturePassThrough(true);
+        if (liveActive) LiveHudOverlay.setGesturePassThrough(true);
         Runnable restore = () -> {
             if (gesturePassToken == token) {
-                AgentControlOverlay.setAgentGesturePassThrough(false);
+                if (controlActive) AgentControlOverlay.setAgentGesturePassThrough(false);
+                if (liveActive) LiveHudOverlay.setGesturePassThrough(false);
             }
         };
         mainHandler.postDelayed(() -> {
