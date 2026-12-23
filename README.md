@@ -40,12 +40,12 @@ Nothing Phone (4b) 上的 Agent-native 桌面。
 
 ## 实时接管（PRISM DIVE Live）
 
-默认配置：**全部能力开启** —— 直接操控（Drive）+ 陪伴注释（Annotations ON）+ 主动陪伴（Proactive ON）+ 思考摘要（Thinking ON，`thinkingLevel=low` + `includeThoughts=true`）。面板不再提供关闭这些功能的开关。实时模型来自独立的 **Live Provider**（`live_state_json`），与普通 LLM / AR Provider 完全隔离；默认 Google AI Studio 的 **`gemini-helium`**，可在 设置 → Live Provider 切换 `gemini-3.5-flash-lite` 或其他 Gemini 文本模型（下一轮请求生效）。
+默认配置：直接操控（Drive）+ 陪伴注释（Annotations ON）+ 主动陪伴（Proactive ON）；**思考关闭**（`thinkingLevel=minimal`，不发送 `includeThoughts`，不展示思考行）。面板不再提供功能开关。实时模型来自独立的 **Live Provider**（`live_state_json`），与普通 LLM / AR Provider 完全隔离；默认 Google AI Studio 的 **`gemini-helium`**，可在 设置 → Live Provider 切换 `gemini-3.5-flash-lite` 或其他 Gemini 文本模型（下一轮请求生效）。
 
 - **整体架构（本地 VAD + Gemini 文本/工具）**：旧版 Gemini Live 持续音视频双工链路已替换，不再向云端持续推流，也不再产生任何音频输出费用：
   - **本地 VAD 语音输入**：`LiveVadRecorder` 用 `AudioRecord`（16 kHz / 16-bit mono，`VOICE_RECOGNITION` 音源）持续本地监听，300ms 预录 + 2 帧 (40ms) 起说判定 + 500ms 静音判句 + 15s 上限；只在说完一句后输出一个 WAV 片段，静音期间不发送音频；无语音识别（STT）层，音频直接交给 Gemini 理解。
   - **按需屏幕画面**：`LiveScreenSource` 每约 1s 在本地缓存一张无障碍截图（540px 短边 / 最长边 1280px / JPEG ≤ 88KB，仅在内存，无 MediaProjection 弹窗/提示音）；**只有在真正发起一次模型请求时才附带当前 1 张截图**，不再持续 1 FPS 上传。
-  - **Gemini 文本流**：`LiveTextClient` 调用 `POST /v1beta/models/gemini-helium:streamGenerateContent?alt=sse`（`x-goog-api-key`），发送系统指令、多轮 contents（用户音频 WAV / 文字 + 屏幕 JPEG、模型原始 parts、functionResponse）与 `functionDeclarations`（`act` / `get_screen`）；默认 `thinkingConfig.thinkingLevel = low` 且 `includeThoughts = true`；模型返回的 `thought` parts 作为「思考」实时流式展示在面板中，同时原样保留进多轮历史。输出只有文字、思考摘要与 functionCall，无任何音频输出。
+  - **Gemini 文本流**：`LiveTextClient` 调用 `POST /v1beta/models/gemini-helium:streamGenerateContent?alt=sse`（`x-goog-api-key`），发送系统指令、多轮 contents（用户音频 WAV / 文字 + 屏幕 JPEG、模型原始 parts、functionResponse）与 `functionDeclarations`（`act` / `get_screen`）；默认思考关闭：`thinkingConfig.thinkingLevel = minimal`，不发送 `includeThoughts`；输出只有文字与 functionCall，无思考摘要、无任何音频输出。若以后把 `thinkingEnabled` 打开，则使用 `low` + `includeThoughts=true` 并在面板显示思考行。
   - **可中断但不自动取消的追加队列（steering）**：新语音或文字到达时进入 `pendingInputs`，不会取消正在进行的 HTTP 请求或正在执行的工具；当前模型文字完成后若带 functionCall，先真实执行所有工具并写回 functionResponse；下一次请求自动把队列中的新语音/文字 + 最新屏幕画面接在工具结果之后一起发送，模型会同时看到真实工具结果和新指令。只有用户点「暂停」才取消当前 HTTP、清空队列并暂停收音与操作（再点「继续」恢复），或点「结束」结束实时会话；未完成的模型输出不会写入历史，不会出现“以为做了但没做”。
 - **模型历史与工具协议**：
   - 保留 Gemini 返回的原始 model parts（含 `thoughtSignature` 与 `functionCall`），确保多轮 function calling 校验通过；工具执行后发送对应的 `functionResponse`（带 `id`），历史按最多 26 条裁剪并保证首条是普通用户内容，不破坏调用/响应配对。
@@ -57,7 +57,7 @@ Nothing Phone (4b) 上的 Agent-native 桌面。
 - **HUD 形态与面板（精简版）**：
   - **只有两种形态，没有胶囊折叠态**：面板关闭时是可拖动的圆形悬浮球（松手吸附屏幕边缘，位置存 `hud_x/hud_y`）；点球直接打开面板；**点面板外任意位置关闭面板回到球**；开始实时/点通知都直接打开面板；结束实时后移除实时面板/球并恢复原来的全局悬浮球。
   - **半透明玻璃背景**：面板使用 `live_hud_panel_bg`（约 65% 不透明度暖色底 + 半透明描边），后面的 App 内容始终可见；VAD 状态与按钮保持可读。
-  - **面板内容只有**：当前对话流（从上到下逐条展示 `你` 的语音输入时长与排队状态、`思考` 流式思考摘要、`棱跃` 流式文字回复、`工具 · act/get_screen` 调用内容与真实结果/错误、`需要确认`/错误系统条目）和底部一行 **VAD 状态**（`VAD · 正在监听` / `VAD · 收音中 x.xs` / `VAD · 已暂停` / `VAD · 麦克风不可用` / `VAD · 未启动`）。标题栏、模型名、上下文/延迟行、操控/讲解/思考/注释/主动陪伴 chips、模型选择器、文字输入框与发送、语音开关、取消当前、填写 Key、收起按钮全部删除。
+  - **面板内容只有**：当前对话流（从上到下逐条展示 `你` 的语音输入时长与排队状态、`棱跃` 流式文字回复、`思考`（仅开启思考时才会出现）、`工具 · act/get_screen` 调用内容与真实结果/错误、`需要确认`/错误系统条目）和底部一行 **VAD 状态**（`VAD · 正在监听` / `VAD · 收音中 x.xs` / `VAD · 已暂停` / `VAD · 麦克风不可用` / `VAD · 未启动`）。标题栏、模型名、上下文/延迟行、操控/讲解/思考/注释/主动陪伴 chips、模型选择器、文字输入框与发送、语音开关、取消当前、填写 Key、收起按钮全部删除。
   - **按钮只有两个**：`暂停/继续` 与 `结束`；遇到不可逆动作等待确认时，这两个按钮临时切换为 `拒绝 / 允许`，确认结束或超时后恢复。无点击音效。
 - **对 AI 透明**：实时球/面板/遮罩全部是 `TYPE_ACCESSIBILITY_OVERLAY`，`CreamAccessibilityService` 的无障碍树与截图只取目标应用的 `TYPE_APPLICATION` 窗口（首页只取其 Activity 窗口，忽略所有悬浮 overlay），因此模型看不到自己的悬浮窗、也拿不到其节点；AI 通过手势注入点击/滑动/长按期间，`LiveHudOverlay.setGesturePassThrough(true)` 会临时给球/面板/遮罩加 `FLAG_NOT_TOUCHABLE`（手势完成/超时后恢复），点击直接穿透到下层 App；暂停/结束/拖动/点球/面板滚动仍只由用户直接操作。
 - **屏幕常亮**：实时接管整个会话期间不让屏幕自动息屏——`LiveSessionService` 持有 `SCREEN_BRIGHT_WAKE_LOCK`（`PrismDive:live-screen`），同时实时球/面板窗口带 `FLAG_KEEP_SCREEN_ON`；结束实时、切换失败或服务销毁时立即释放。手动按电源键锁屏会暂停本地 VAD 与截图并释放常亮。

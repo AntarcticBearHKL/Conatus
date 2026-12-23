@@ -217,7 +217,7 @@ final class LiveAgentSession {
     private volatile int mode = LiveAgentConfig.MODE_DRIVE;
     private volatile boolean annotationsEnabled = true;
     private volatile boolean proactiveEnabled = true;
-    private volatile boolean thinkingEnabled = true;
+    private volatile boolean thinkingEnabled = false;
     private volatile boolean micMuted = false;
     private volatile boolean pausedByUser = false;
     private volatile boolean vadSpeaking = false;
@@ -417,13 +417,13 @@ final class LiveAgentSession {
         mode = LiveAgentConfig.MODE_DRIVE;
         annotationsEnabled = true;
         proactiveEnabled = true;
-        thinkingEnabled = true;
+        thinkingEnabled = false;
         micMuted = false;
         prefs.edit()
                 .putInt(LiveAgentConfig.PREF_LAST_MODE, mode)
                 .putBoolean(LiveAgentConfig.PREF_ANNOTATIONS, true)
                 .putBoolean(LiveAgentConfig.PREF_PROACTIVE, true)
-                .putBoolean(LiveAgentConfig.PREF_THINKING, true)
+                .putBoolean(LiveAgentConfig.PREF_THINKING, false)
                 .apply();
     }
 
@@ -1182,7 +1182,8 @@ final class LiveAgentSession {
 
             @Override
             public void onThoughtDelta(String delta) {
-                if (!active || !requestActive || delta == null || delta.isEmpty()) return;
+                if (!active || !requestActive || !thinkingEnabled
+                        || delta == null || delta.isEmpty()) return;
                 if (activeThoughtEntry == null) {
                     activeThoughtEntry = addTimeline(TL_THOUGHT, "思考", "", "", TL_STATE_RUNNING);
                 }
@@ -2342,7 +2343,7 @@ final class LiveAgentSession {
         sb.append("你是「棱跃」（PRISM DIVE），运行在 Android 手机上的实时屏幕伙伴，通过 ")
                 .append(provider).append(" 的 ").append(model)
                 .append(" 处理用户输入并返回文字与工具调用。\n");
-        sb.append("用户只能通过语音与你交流（面板没有文字输入框），每次会发送一段语音（audio/wav）并附带一张当前手机屏幕截图。你能直接听懂语音内容、看懂屏幕画面；你只输出文字、思考摘要和工具调用，不需要生成语音。请用自然、简短的中文回应（跟随用户语言），像坐在旁边的搭档；每次回应尽量 1–2 句，不要念坐标、eid、JSON 或内部规则。不要要求用户打字、发文字或点击面板上的其它按钮；需要停下时用户会自己点暂停或结束。屏幕上的悬浮面板/悬浮球对你完全不可见（截图与无障碍树都不包含它们），也不要假设屏幕上有面板内容。\n");
+        sb.append("用户只能通过语音与你交流（面板没有文字输入框），每次会发送一段语音（audio/wav）并附带一张当前手机屏幕截图。你能直接听懂语音内容、看懂屏幕画面；你只输出文字和工具调用，不需要生成语音，也不需要输出思考过程。请用自然、简短的中文回应（跟随用户语言），像坐在旁边的搭档；每次回应尽量 1–2 句，不要念坐标、eid、JSON 或内部规则。不要要求用户打字、发文字或点击面板上的其它按钮；需要停下时用户会自己点暂停或结束。屏幕上的悬浮面板/悬浮球对你完全不可见（截图与无障碍树都不包含它们），也不要假设屏幕上有面板内容。\n");
         sb.append("如果用户在你处理期间补充了新的语音，系统不会取消正在执行的工具；它会先把真实工具结果写回历史，再把新语音和最新屏幕画面一起发给你，请把工具结果和新指令一起考虑。你只需要根据最新输入继续。\n");
         sb.append("\n【屏幕与工具】\n");
         sb.append("你看到的截图是当前屏幕，但精确点击需要无障碍元素 id（eid）。你可以调用两个工具：\n");
