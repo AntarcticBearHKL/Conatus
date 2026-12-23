@@ -36,12 +36,13 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Floating live surface hosted by the accessibility service. There are only
- * two shapes: a draggable round ball while the panel is closed, and the compact
- * conversation panel when opened. The panel shows the live transcript (user
- * input, model thoughts, assistant text and tool calls), the VAD state, and
- * only two controls: pause/resume and end. Tapping outside the panel returns to
- * the ball; ending returns to the regular launcher bubble.
+ * Floating live surface hosted by the accessibility service. The draggable
+ * round ball stays visible above everything for the whole live session; the
+ * compact conversation panel can be opened or hidden independently (tap the
+ * ball to toggle, tap/swipe its handle or tap outside to hide the panel only).
+ * The panel shows the live transcript (user input, assistant text and tool
+ * calls), the VAD state, and only two controls: pause/resume and end. Ending
+ * returns to the regular launcher bubble.
  *
  * <p>All windows are TYPE_ACCESSIBILITY_OVERLAY and are ignored by the agent's
  * own screen snapshots/screenshots. During agent-injected gestures they are
@@ -454,6 +455,7 @@ final class LiveHudOverlay {
             resetTimelineViews();
             panelOpen = true;
             removeAllWindows();
+            ballLp = null;
             overlayVisible = false;
             lockedHidden = isLocked(service);
             if (lockedHidden) {
@@ -572,11 +574,21 @@ final class LiveHudOverlay {
     private static void showBall() {
         if (!attached || service == null || wm == null) return;
         removePanelWindow();
+        showBallWindow(true);
+    }
+
+    /**
+     * Adds (or re-adds) the floating ball. Called after the panel/scrim layers
+     * so the ball stays visible and clickable above an open panel.
+     */
+    private static void showBallWindow(boolean animate) {
+        if (!attached || service == null || wm == null) return;
         if (!ballAdded) {
             if (ball == null) ball = buildBall();
             if (ball == null) return;
             SharedPreferences prefs = LiveAgentConfig.prefs(service);
             final boolean hasSavedPosition = prefs.contains("hud_x");
+            final boolean hadPosition = ballLp != null;
             int size = ballSizePx();
             int defaultX = Math.max(dp(4), screenW - size - dp(4));
             int defaultY = Math.max(dp(6), Math.round(screenH * 0.55f));
@@ -592,10 +604,14 @@ final class LiveHudOverlay {
                     flags,
                     PixelFormat.TRANSLUCENT);
             lp.gravity = Gravity.TOP | Gravity.START;
-            lp.x = hasSavedPosition
-                    ? clamp(prefs.getInt("hud_x", defaultX), 0, Math.max(0, screenW - size))
-                    : defaultX;
-            lp.y = clamp(prefs.getInt("hud_y", defaultY), 0, Math.max(0, screenH - size));
+            int startX = hadPosition
+                    ? ballLp.x
+                    : (hasSavedPosition ? prefs.getInt("hud_x", defaultX) : defaultX);
+            int startY = hadPosition
+                    ? ballLp.y
+                    : (hasSavedPosition ? prefs.getInt("hud_y", defaultY) : defaultY);
+            lp.x = clamp(startX, 0, Math.max(0, screenW - size));
+            lp.y = clamp(startY, 0, Math.max(0, screenH - size));
             lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams
                     .LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
             lp.setFitInsetsTypes(0);
@@ -604,10 +620,10 @@ final class LiveHudOverlay {
             try {
                 wm.addView(ball, lp);
                 ballAdded = true;
-                animateBallIn();
+                if (animate) animateBallIn();
                 ball.post(() -> {
                     if (!ballAdded || ball == null || ballLp == null) return;
-                    if (!hasSavedPosition) {
+                    if (!hasSavedPosition && !hadPosition) {
                         ballLp.x = Math.max(dp(4), screenW - ballWidthPx() - dp(4));
                         try {
                             wm.updateViewLayout(ball, ballLp);
@@ -677,7 +693,8 @@ final class LiveHudOverlay {
                     snapBallToEdge();
                 } else {
                     view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
-                    openPanel();
+                    if (panelOpen) closePanelToBall();
+                    else openPanel();
                 }
                 return true;
             case MotionEvent.ACTION_CANCEL:
@@ -772,42 +789,58 @@ final class LiveHudOverlay {
 
     private static void showPanel() {
         if (!attached || service == null || wm == null) return;
-        removeBallWindow();
-        if (panelAdded && !scrimAdded) removePanelWindow();
-        if (!scrimAdded) addScrim();
-        if (!panelAdded) {
-            if (panel == null) panel = buildPanel();
-            if (panel == null) return;
-            int flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                    | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-                    | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
-                    | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON;
-            if (gesturePassThrough) flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
-            WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
-                    panelWidthPx(),
-                    WindowManager.LayoutParams.WRAP_CONTENT,
-                    WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-                    flags,
-                    PixelFormat.TRANSLUCENT);
-            lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
-            lp.y = panelTopPx();
-            lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams
-                    .LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
-            lp.setFitInsetsTypes(0);
-            lp.setFitInsetsSides(0);
-            panelLp = lp;
-            try {
-                wm.addView(panel, lp);
-                panelAdded = true;
-                animatePanelIn();
-                panel.post(() -> {
-                    applyPanelHeightCap();
-                    applyGestureExclusion(panel);
-                });
-            } catch (Exception error) {
-                Log.w(TAG, "Unable to add live panel", error);
-                panelAdded = false;
+        boolean layered = panelAdded && scrimAdded && ballAdded;
+        if (!layered) {
+            // Layer order: scrim (bottom), panel, then the ball on top so the ball
+            // stays visible and tappable while the conversation panel is open.
+            removeBallWindow();
+            if (panelAdded && !scrimAdded) removePanelWindow();
+            if (!scrimAdded) addScrim();
+            if (!panelAdded) {
+                if (panel == null) panel = buildPanel();
+                if (panel == null) {
+                    showBallWindow(false);
+                    return;
+                }
+                int flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                        | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                        | WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON;
+                if (gesturePassThrough) flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+                WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+                        panelWidthPx(),
+                        WindowManager.LayoutParams.WRAP_CONTENT,
+                        WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                        flags,
+                        PixelFormat.TRANSLUCENT);
+                lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+                lp.y = panelTopPx();
+                lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams
+                        .LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
+                lp.setFitInsetsTypes(0);
+                lp.setFitInsetsSides(0);
+                panelLp = lp;
+                try {
+                    wm.addView(panel, lp);
+                    panelAdded = true;
+                    animatePanelIn();
+                    panel.post(() -> {
+                        applyPanelHeightCap();
+                        applyGestureExclusion(panel);
+                    });
+                } catch (Exception error) {
+                    Log.w(TAG, "Unable to add live panel", error);
+                    panelAdded = false;
+                }
+            } else {
+                panelLp.width = panelWidthPx();
+                panelLp.y = panelTopPx();
+                try {
+                    wm.updateViewLayout(panel, panelLp);
+                } catch (Exception ignored) {
+                }
             }
+            showBallWindow(false);
         } else {
             panelLp.width = panelWidthPx();
             panelLp.y = panelTopPx();
