@@ -41,8 +41,11 @@ import androidx.annotation.Nullable;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.ByteArrayOutputStream;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * Foreground viewer for a background AgentRun. It only renders events and
@@ -81,6 +84,13 @@ public final class AgentChatController {
 
     private String pendingSubmission;
     private byte[] pendingImage;
+    private boolean screenContextEnabled;
+    private boolean screenContextBusy;
+    private final ExecutorService screenContextExecutor = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "agent-screen-context");
+        t.setDaemon(true);
+        return t;
+    });
     @Nullable
     private LinearLayout processBody;
     @Nullable
@@ -233,6 +243,15 @@ public final class AgentChatController {
         visible = false;
         engine.removeListener(engineListener);
         conversationDb.removeListener(conversationDbListener);
+        screenContextExecutor.shutdownNow();
+    }
+
+    /**
+     * When enabled (floating conversation), every user message automatically
+     * carries the current foreground app screenshot + accessibility UI tree.
+     */
+    public void setScreenContextEnabled(boolean enabled) {
+        screenContextEnabled = enabled;
     }
 
     /** Called when the page is shown or hidden so hidden traces stay unrendered. */
@@ -266,6 +285,11 @@ public final class AgentChatController {
 
     public boolean isWorking() {
         return engine.isWorking();
+    }
+
+    /** True while the model is working or the foreground screen context is being captured. */
+    public boolean isBusy() {
+        return engine.isWorking() || screenContextBusy;
     }
 
     public boolean isWaitingForUser() {
@@ -483,7 +507,7 @@ public final class AgentChatController {
     }
 
     public void submitText(String rawText) {
-        if (engine.isWorking()) return;
+        if (engine.isWorking() || screenContextBusy) return;
         String text = rawText == null ? "" : rawText.trim();
         if (text.isEmpty()) return;
         engine.reloadKey();
@@ -496,7 +520,96 @@ public final class AgentChatController {
         input.setText("");
         input.clearFocus();
         hideKeyboard(input);
-        engine.submitText(text);
+        if (!screenContextEnabled) {
+            engine.submitText(text);
+            return;
+        }
+        screenContextBusy = true;
+        final String prompt = text;
+        try {
+            screenContextExecutor.execute(() -> {
+                String uiContext = null;
+                byte[] jpeg = null;
+                CreamAccessibilityService svc = CreamAccessibilityService.get();
+                if (svc != null) {
+                    try {
+                        CreamAccessibilityService.Snapshot snapshot = svc.callOnMain(
+                                () -> svc.snapshot(140), 4500);
+                        if (snapshot != null && !snapshot.hidden) {
+                            uiContext = buildScreenContext(snapshot);
+                        }
+                    } catch (Throwable error) {
+                        Log.w(TAG, "Unable to snapshot foreground window", error);
+                    }
+                    try {
+                        Bitmap bitmap = svc.screenshotTarget(6000);
+                        if (bitmap != null) {
+                            jpeg = encodeJpeg(bitmap);
+                            bitmap.recycle();
+                        }
+                    } catch (Throwable error) {
+                        Log.w(TAG, "Unable to capture foreground screenshot", error);
+                    }
+                }
+                final String finalUi = uiContext;
+                final byte[] finalJpeg = jpeg;
+                activity.runOnUiThread(() -> {
+                    screenContextBusy = false;
+                    if (!attached || activity.isFinishing() || activity.isDestroyed()) return;
+                    if (engine.isWorking()) return;
+                    engine.submitWithScreenContext(prompt, finalUi, finalJpeg);
+                });
+            });
+        } catch (Throwable error) {
+            screenContextBusy = false;
+            Log.w(TAG, "Unable to schedule screen context capture", error);
+            engine.submitWithScreenContext(text, null, null);
+        }
+    }
+
+    private static String buildScreenContext(CreamAccessibilityService.Snapshot snapshot) {
+        StringBuilder sb = new StringBuilder();
+        String app = snapshot.appLabel == null || snapshot.appLabel.trim().isEmpty()
+                ? "unknown" : snapshot.appLabel.trim();
+        String pkg = snapshot.packageName == null ? "" : snapshot.packageName;
+        sb.append("【当前前台屏幕（系统自动附带）】\n");
+        sb.append("前台应用：").append(app).append("（").append(pkg).append("）\n");
+        sb.append("屏幕：").append(snapshot.width).append("x").append(snapshot.height)
+                .append("，可见节点：").append(snapshot.nodesUseful).append("\n");
+        String outline = snapshot.outline == null ? "" : snapshot.outline;
+        if (outline.length() > 7000) outline = outline.substring(0, 7000) + "\n…（已截断）";
+        sb.append("UI 树：\n").append(outline).append("\n");
+        sb.append("说明：同一条消息已附带当前屏幕截图；上面的 eid 可直接用于 tap_element / long_press_element / type_text / scroll 等屏幕工具，操作前只需在界面变化后重新 observe_screen。");
+        return sb.toString();
+    }
+
+    private static byte[] encodeJpeg(Bitmap source) {
+        if (source == null) return null;
+        int width = source.getWidth();
+        int height = source.getHeight();
+        if (width <= 0 || height <= 0) return null;
+        int maxSide = 1280;
+        float scale = Math.min(1f, maxSide / (float) Math.max(width, height));
+        Bitmap scaled = scale < 1f
+                ? Bitmap.createScaledBitmap(source,
+                Math.max(1, Math.round(width * scale)),
+                Math.max(1, Math.round(height * scale)), true)
+                : source;
+        try {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            if (!scaled.compress(Bitmap.CompressFormat.JPEG, 86, out)) return null;
+            return out.toByteArray();
+        } catch (Throwable error) {
+            Log.w(TAG, "Unable to encode foreground screenshot", error);
+            return null;
+        } finally {
+            if (scaled != source) {
+                try {
+                    scaled.recycle();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
     }
 
     public void submitImage(byte[] jpeg) {

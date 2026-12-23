@@ -15,6 +15,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.util.Log;
 import android.view.Display;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
@@ -46,6 +47,7 @@ import androidx.annotation.Nullable;
  * stable element ids and performs element/coordinate actions on request.
  */
 public final class CreamAccessibilityService extends AccessibilityService {
+    private static final String TAG = "CreamAccessibility";
     private static volatile CreamAccessibilityService instance;
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
@@ -165,6 +167,10 @@ public final class CreamAccessibilityService extends AccessibilityService {
     @Override
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
+        try {
+            AgentLauncherOverlay.onConfigurationChanged();
+        } catch (Throwable ignored) {
+        }
         try {
             LiveHudOverlay.onConfigurationChanged();
         } catch (Throwable ignored) {
@@ -631,9 +637,10 @@ public final class CreamAccessibilityService extends AccessibilityService {
         }
         String self = getPackageName();
         boolean homeVisible = MainActivity.isHomeVisible();
-        boolean realOwnUi = AgentOverlayActivity.isShowing() || LiveStartActivity.isShowing()
+        boolean quickChat = AgentOverlayActivity.isShowing();
+        boolean realOwnUi = LiveStartActivity.isShowing()
                 || ProviderSettingsActivity.isShowing()
-                || (MainActivity.isShowing() && !homeVisible);
+                || (MainActivity.isShowing() && !homeVisible && !quickChat);
         if (root != null) {
             CharSequence pkg = null;
             try {
@@ -641,17 +648,16 @@ public final class CreamAccessibilityService extends AccessibilityService {
             } catch (Throwable ignored) {
             }
             if (pkg != null && !self.contentEquals(pkg)) return root;
-            // A real PRISM DIVE activity in front (launcher, quick chat, consent,
-            // provider settings) is the genuine screen and must stay visible to
-            // snapshots. Bare accessibility overlays (live ball/panel/scrim and
-            // annotations) share our package but are never part of the target UI.
+            // A real full-screen PRISM DIVE activity is the genuine screen. The
+            // floating quick-chat card is translucent, so screen tools look
+            // through it to the app underneath instead of reading our card.
             if (realOwnUi) return root;
         }
         try {
             List<AccessibilityWindowInfo> windows = getWindows();
             if (windows != null) {
                 AccessibilityNodeInfo best = null;
-                int bestScore = Integer.MIN_VALUE;
+                long bestScore = Long.MIN_VALUE;
                 for (AccessibilityWindowInfo window : windows) {
                     if (window == null || window.getType() != AccessibilityWindowInfo.TYPE_APPLICATION) {
                         continue;
@@ -663,10 +669,14 @@ public final class CreamAccessibilityService extends AccessibilityService {
                         CharSequence pkg = candidate.getPackageName();
                         if (pkg == null) continue;
                         boolean ownPackage = self.contentEquals(pkg);
-                        // The launcher home is a valid live target, but only through its
-                        // real activity window, never through floating overlays.
-                        if (ownPackage && !homeVisible) continue;
-                        int score = (window.isActive() ? 4 : 0) + (window.isFocused() ? 2 : 0);
+                        if (quickChat && ownPackage) {
+                            // Skip only the translucent quick-chat Activity window;
+                            // an underlying own window (launcher home) stays eligible.
+                            if (isQuickChatWindow(candidate)) continue;
+                        } else if (ownPackage && !homeVisible) {
+                            continue;
+                        }
+                        long score = windowScore(window);
                         if (score > bestScore) {
                             bestScore = score;
                             best = candidate;
@@ -1103,9 +1113,10 @@ public final class CreamAccessibilityService extends AccessibilityService {
     @Nullable
     private AccessibilityWindowInfo targetAppWindow() {
         boolean homeVisible = MainActivity.isHomeVisible();
-        if (AgentOverlayActivity.isShowing() || LiveStartActivity.isShowing()
+        boolean quickChat = AgentOverlayActivity.isShowing();
+        if (LiveStartActivity.isShowing()
                 || ProviderSettingsActivity.isShowing()
-                || (MainActivity.isShowing() && !homeVisible)) {
+                || (MainActivity.isShowing() && !homeVisible && !quickChat)) {
             return null;
         }
         String self = getPackageName();
@@ -1113,7 +1124,7 @@ public final class CreamAccessibilityService extends AccessibilityService {
             List<AccessibilityWindowInfo> windows = getWindows();
             if (windows == null) return null;
             AccessibilityWindowInfo best = null;
-            int bestScore = Integer.MIN_VALUE;
+            long bestScore = Long.MIN_VALUE;
             for (AccessibilityWindowInfo window : windows) {
                 if (window == null || window.getType() != AccessibilityWindowInfo.TYPE_APPLICATION) {
                     continue;
@@ -1131,10 +1142,14 @@ public final class CreamAccessibilityService extends AccessibilityService {
                 }
                 if (pkg == null) continue;
                 boolean ownPackage = self.contentEquals(pkg);
-                // The launcher home is a valid live target: capture its own application
-                // window (which excludes accessibility-overlay HUD/annotations).
-                if (ownPackage && !homeVisible) continue;
-                int score = (window.isActive() ? 4 : 0) + (window.isFocused() ? 2 : 0);
+                if (quickChat && ownPackage) {
+                    // Look through the translucent quick-chat Activity window and
+                    // capture the app/home window underneath it.
+                    if (isQuickChatWindow(root)) continue;
+                } else if (ownPackage && !homeVisible) {
+                    continue;
+                }
+                long score = windowScore(window);
                 if (score > bestScore) {
                     bestScore = score;
                     best = window;
@@ -1144,6 +1159,49 @@ public final class CreamAccessibilityService extends AccessibilityService {
         } catch (Throwable ignored) {
             return null;
         }
+    }
+
+    /** Topmost visible app window wins; active/focused breaks same-layer ties. */
+    private static long windowScore(@Nullable AccessibilityWindowInfo window) {
+        if (window == null) return Long.MIN_VALUE;
+        long score = 0L;
+        try {
+            score = ((long) window.getLayer()) * 16L;
+        } catch (Throwable ignored) {
+        }
+        if (window.isActive()) score += 4L;
+        if (window.isFocused()) score += 2L;
+        return score;
+    }
+
+    /**
+     * Detects the translucent quick-chat Activity window by the view id of its
+     * root layout, so screen snapshots can look through it to the real app.
+     */
+    private boolean isQuickChatWindow(@Nullable AccessibilityNodeInfo root) {
+        if (root == null) return false;
+        return containsViewIdSuffix(root, ":id/agent_overlay_root", 0, new int[]{0});
+    }
+
+    private static boolean containsViewIdSuffix(AccessibilityNodeInfo node, String suffix,
+                                                int depth, int[] visited) {
+        if (node == null || depth > 8 || visited[0] > 80) return false;
+        visited[0]++;
+        try {
+            String id = node.getViewIdResourceName();
+            if (id != null && id.endsWith(suffix)) return true;
+        } catch (Throwable ignored) {
+        }
+        try {
+            int count = node.getChildCount();
+            for (int i = 0; i < count; i++) {
+                AccessibilityNodeInfo child = node.getChild(i);
+                if (child == null) continue;
+                if (containsViewIdSuffix(child, suffix, depth + 1, visited)) return true;
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
     }
 
     private void dispatchScreenshot(int windowId, @Nullable Rect windowBounds, Executor executor,
@@ -1232,8 +1290,50 @@ public final class CreamAccessibilityService extends AccessibilityService {
         }
     }
 
+    /**
+     * Captures the current target app window only (excluding PRISM DIVE's own
+     * overlays/quick-chat card), padded back to full display coordinates.
+     * Prefers the API 34+ per-window screenshot path and falls back to the
+     * legacy full-display path on older platforms.
+     */
+    @Nullable
+    public Bitmap screenshotTarget(long timeoutMs) {
+        final CountDownLatch latch = new CountDownLatch(1);
+        final AtomicReference<Bitmap> bitmap = new AtomicReference<>();
+        ExecutorService callbackExecutor = Executors.newSingleThreadExecutor();
+        try {
+            requestScreenshot(callbackExecutor, new ScreenshotRequestCallback() {
+                @Override
+                public void onSuccess(Bitmap b) {
+                    bitmap.set(b);
+                    latch.countDown();
+                }
+
+                @Override
+                public void onFailure(int failureCode) {
+                    Log.w(TAG, "Target screenshot failed code=" + failureCode);
+                    latch.countDown();
+                }
+            });
+            if (!latch.await(Math.max(1000L, timeoutMs), TimeUnit.MILLISECONDS)) {
+                Log.w(TAG, "Target screenshot timed out");
+            }
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        } catch (Throwable error) {
+            Log.w(TAG, "Target screenshot request failed", error);
+        } finally {
+            callbackExecutor.shutdown();
+        }
+        return bitmap.get();
+    }
+
     /** Captures a bitmap; the caller is responsible for compression and storage. */
     public Bitmap screenshot(long timeoutMs) {
+        if (Build.VERSION.SDK_INT >= 34) {
+            Bitmap target = screenshotTarget(timeoutMs);
+            if (target != null) return target;
+        }
         final CountDownLatch latch = new CountDownLatch(1);
         final AtomicReference<Bitmap> bitmap = new AtomicReference<>();
         final AtomicReference<String> error = new AtomicReference<>();

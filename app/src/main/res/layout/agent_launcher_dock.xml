@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/agent_dock_root"
+    android:layout_width="52dp"
+    android:layout_height="96dp"
+    android:background="@drawable/agent_dock_bg"
+    android:clickable="true"
+    android:contentDescription="棱跃悬浮工具条：语音提问、文字对话"
+    android:elevation="10dp"
+    android:orientation="vertical">
+
+    <LinearLayout
+        android:id="@+id/agent_dock_voice"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:clickable="true"
+        android:contentDescription="语音提问"
+        android:focusable="true"
+        android:gravity="center"
+        android:orientation="vertical">
+
+        <ImageView
+            android:layout_width="19dp"
+            android:layout_height="19dp"
+            android:contentDescription="@null"
+            android:src="@drawable/ic_mic" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:fontFamily="@font/alibaba_puhuiti_bold"
+            android:includeFontPadding="false"
+            android:singleLine="true"
+            android:text="语音"
+            android:textColor="@color/ink_soft"
+            android:textSize="10sp" />
+    </LinearLayout>
+
+    <View
+        android:layout_width="24dp"
+        android:layout_height="1dp"
+        android:layout_gravity="center_horizontal"
+        android:background="@color/line"
+        android:importantForAccessibility="no" />
+
+    <LinearLayout
+        android:id="@+id/agent_dock_text"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:clickable="true"
+        android:contentDescription="文字对话"
+        android:focusable="true"
+        android:gravity="center"
+        android:orientation="vertical">
+
+        <ImageView
+            android:layout_width="18dp"
+            android:layout_height="18dp"
+            android:contentDescription="@null"
+            android:src="@drawable/ic_chat" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:fontFamily="@font/alibaba_puhuiti_bold"
+            android:includeFontPadding="false"
+            android:singleLine="true"
+            android:text="文字"
+            android:textColor="@color/ink_soft"
+            android:textSize="10sp" />
+    </LinearLayout>
+</LinearLayout>

@@ -36,9 +36,21 @@ Nothing Phone (4b) 上的 Agent-native 桌面。
     - **全局模型调用**：Agent 对话（`AgentRun` / `AgentChatController`）、通知分析（`NotificationAnalyzer`）、照片分析（`PhotoAnalyzer`）、主动层规划（`ProactiveEngine`）读取 `ProviderStore` 的 LLM Provider 启用项；首页语音 mic（`VoiceInput`）读取 AR Provider 启用项，均经 `ProviderClient` 调用，不再使用写死的 OpenCode Go endpoint / `agent_api_key` / `mimo-v2.6-flash`。未配置可用 AR Provider 时点击 mic 只提示「未配置 AR Provider，请先在 设置 → AR Provider 中配置」，不录音。悬浮窗 Live 通过 `LiveAgentConfig` 只读取 **Live Provider**（`live_state_json`），与普通 LLM / AR 完全隔离
     - 报告 / 回复不再放在抽屉里，只在首页时间流中查看
     - 抽屉与顶部模糊直接采样首页议程列表快照并做高斯模糊（`DrawerBlurView` 的 `RenderEffect`），没有弥散渐变
-- **全局悬浮球（实时接管 / 快捷对话）**：无障碍服务（`CreamAccessibilityService`）在其他应用或棱跃首页桌面前台时通过 `TYPE_ACCESSIBILITY_OVERLAY` 显示可拖动圆形悬浮球（`AgentLauncherOverlay`，右侧约 55% 高度，松手吸附最近屏幕边缘）。**点击悬浮球直接开始 PRISM DIVE Live 实时接管并展开实时面板**（不弹系统录屏确认、不出现选择器，直接看屏并在任意 App 上方出现实时面板）；**长按悬浮球保留原来的快捷对话浮层**（`AgentOverlayActivity`，非全屏圆角卡片，四周留边、背景变暗、自动聚焦输入框）。悬浮球在 **PRISM DIVE 首页桌面（主议程页）同样保留**，无需先切到别的 App，直接从首页也能点悬浮球开始实时接管或长按快捷对话；仅在实时接管进行中、PRISM DIVE 的全屏/内部页面（应用索引、会话页、Provider 设置等）、快捷对话层与锁屏时隐藏，回到其他应用或首页后自动重新出现。
+- **全局悬浮工具条（语音 / 文字）**：无障碍服务（`CreamAccessibilityService`）在其他应用或棱跃首页桌面前台时通过 `TYPE_ACCESSIBILITY_OVERLAY` 显示贴边可拖动的竖向双键工具条（`AgentLauncherOverlay`，52×96dp，默认右侧约 55%，松手吸附最近左右边缘并记忆坐标）。**上半「语音」**打开快捷对话并自动开始一次语音录音；**下半「文字」**打开快捷对话并聚焦文字输入框。**不再使用圆形星球，也不再从悬浮入口启动 Skydive Live 实时接管**（实时接管需求暂缓）。工具条在棱跃首页桌面同样显示；仅在快捷对话浮层、实时接管（若启用）、棱跃全屏/内部页面（应用索引、会话页、Provider 设置等）与锁屏时隐藏，返回后自动出现。
 
-## 实时接管（PRISM DIVE Live）
+## 悬浮对话（前台窗口互动）
+
+Skydive 实时接管暂缓后，前台互动改为对话形式：点悬浮工具条「语音」或「文字」打开现有的 `AgentOverlayActivity` 快捷对话卡片（非全屏圆角卡片覆盖在当前 App 上方），以普通多轮对话与 LLM 交互。
+
+- **输入可选语音或文字**：点「语音」进入卡片并自动开始一次录音，再点卡片里的麦克风即结束录音并转写；卡片输入栏也提供麦克风按钮，可随时语音或直接键盘输入。语音采用一次性 `VoiceInput` 录音（最长 60 秒）→ **AR Provider（MiMo-V2.6-Flash）** 转写为文字消息，不做常驻监听、不做实时双工；文字消息走普通输入框发送。
+- **每轮默认附带前台截图 + UI 树**：`AgentChatController.setScreenContextEnabled(true)`（仅快捷对话开启）会在每条用户消息发送前抓取当前前台窗口的 UI 树（`snapshot(140)`，含 eid/坐标）和一张当前屏幕截图（JPEG，长边 ≤1280px），把 UI 树文本与截图作为同一条用户消息的上下文发给 **LLM Provider（DeepSeek V4.1 Flash）**；对话气泡只显示用户原文。模型可直接使用附带的 eid 调用 `tap_element` / `type_text` / `scroll` / `press_key` 等现有屏幕工具，界面变化后再调用 `observe_screen` / `capture_screenshot` 刷新，其余任务可继续使用现有 Agent 工具。
+- **穿透自身的快捷对话层**：`CreamAccessibilityService` 通过视图 id `:id/agent_overlay_root` 识别并跳过透明的 `AgentOverlayActivity` 窗口，在快捷对话浮层打开时仍取下层真实 App 窗口的截图与无障碍树（若下层是首页则取 MainActivity 窗口），不会把对话卡片或键盘当成目标屏幕。
+- **快捷对话卡片**：沿用 `AgentOverlayActivity` / `AgentChatController` 的圆角悬浮卡片；输入栏为 `ASK + 文本输入 + 麦克风 + SEND`，录音时麦克风变强调色并提示「正在收音，再点麦克风结束」，转写中提示「正在转写…」；转写完成后自动作为用户消息发送。
+- **悬浮工具条**：`AgentLauncherOverlay` 只保留「语音」「文字」两个功能键，可拖到任意位置并自动吸附左右边缘；打开快捷对话时工具条自动隐藏，关闭对话后重新出现。
+
+## 实时接管（PRISM DIVE Live，暂缓）
+
+> 以下 Gemini Helium 实时接管栈（本地 VAD 持续监听、悬浮球/透明面板、周期截图节流、排队 steering）已暂停需求；代码保留，但当前悬浮入口不会启动它，普通前台互动统一走上面的悬浮对话流程。
 
 默认配置：直接操控（Drive）+ 陪伴注释（Annotations ON）+ 主动陪伴（Proactive ON）；**思考关闭**（`thinkingLevel=minimal`，不发送 `includeThoughts`，不展示思考行）。面板不再提供功能开关。实时模型来自独立的 **Live Provider**（`live_state_json`），与普通 LLM / AR Provider 完全隔离；默认 Google AI Studio 的 **`gemini-helium`**，可在 设置 → Live Provider 切换 `gemini-3.5-flash-lite` 或其他 Gemini 文本模型（下一轮请求生效）。
 
@@ -90,8 +102,8 @@ Nothing Phone (4b) 上的 Agent-native 桌面。
 - `MiniApps`：抽屉快捷按钮对应的内部页面（RAG 记忆、主动偏好设置、设置、报告 / 通知归档）
 - `ProviderSettingsActivity` / `ProviderServer` / `ProviderStore` / `ProviderEngine` / `ProviderClient` + `assets/provider/*`：从哔哔姬手机端原样移植的 Provider 实现与 UI（本地回环 HTTP 服务 + WebView 设置页 + 多协议模型客户端）
 - `AgentRuntime` / `AgentRun` / `AgentChatController` / `AgentBackgroundService`：后台 Agent 运行与对话页
-- `AgentLauncherOverlay` / `AgentOverlayActivity`：全局悬浮球（点击进入实时接管，长按打开快捷对话）与非全屏浮动对话层（独立透明 Activity，圆角卡片尺寸按窗口可见区域计算，键盘弹出时自动上移并收窄）
-- **实时接管栈**：`LiveStartActivity`（无感启动 / Key / 麦克风入口）、`LiveSessionService`（`specialUse|microphone` 前台服务，兼容 `mediaProjection`）、`LiveAgentSession`（Live 会话编排、追加输入队列、工具调用、审批、精简对话流与 VAD 状态、镜像）、`LiveVadRecorder`（本地 16 kHz PCM VAD：预录/起说/静音判句/WAV 输出）、`LiveTextClient`（Gemini `:streamGenerateContent` SSE 流式文本 + 思考摘要 + functionCall，保留 thoughtSignature 多轮历史）、`LiveScreenSource`（无障碍 JPEG 帧流本地缓存（默认，无系统弹窗）/ VirtualDisplay 兼容路径 + 代数栅栏）、`LiveDsl`（`act` 工具命令解析）、`LiveSafety`（本地风险门与敏感包）、`LiveAnnotationOverlay`（透明标注层）、`LiveHudOverlay`（可拖动悬浮球 + 精简对话面板，无胶囊态；AI 不可见且手势可穿透）、`MaxHeightScrollView`（对话流高度上限滚动容器）、`LiveAgentConfig`（独立 Live Provider 配置解析与模型名）
+- `AgentLauncherOverlay` / `AgentOverlayActivity`：贴边竖向双键悬浮工具条（「语音」一键打开快捷对话并开始一次录音、「文字」打开对话聚焦输入框，可拖动吸附左右边缘）；`AgentOverlayActivity` 非全屏浮动对话层（独立透明 Activity，圆角卡片尺寸按窗口可见区域计算，键盘弹出时自动上移并收窄；输入栏新增麦克风按钮，支持一次语音转写发送与键盘文字发送）
+- **实时接管栈（暂缓）**：`LiveStartActivity`（无感启动 / Key / 麦克风入口）、`LiveSessionService`（`specialUse|microphone` 前台服务，兼容 `mediaProjection`）、`LiveAgentSession`（Live 会话编排、追加输入队列、工具调用、审批、精简对话流与 VAD 状态、镜像）、`LiveVadRecorder`（本地 16 kHz PCM VAD：预录/起说/静音判句/WAV 输出）、`LiveTextClient`（Gemini `:streamGenerateContent` SSE 流式文本 + 思考摘要 + functionCall，保留 thoughtSignature 多轮历史）、`LiveScreenSource`（无障碍 JPEG 帧流本地缓存（默认，无系统弹窗）/ VirtualDisplay 兼容路径 + 代数栅栏）、`LiveDsl`（`act` 工具命令解析）、`LiveSafety`（本地风险门与敏感包）、`LiveAnnotationOverlay`（透明标注层）、`LiveHudOverlay`（可拖动悬浮球 + 精简对话面板，无胶囊态；AI 不可见且手势可穿透）、`MaxHeightScrollView`（对话流高度上限滚动容器）、`LiveAgentConfig`（独立 Live Provider 配置解析与模型名）
 - **对话流架构（前后端分离）**：`ConversationDb`（`ai_conversations.db`）是 AI 对话的唯一数据源，包含 `conversations` / `messages` / `events` / `tool_calls` / `surfaces` 表。后端循环（`AgentRun` 主对话、`NotificationAnalyzer` 通知分析等）在后台运行，把元数据、消息、事件、工具调用及结果写入数据库（旧 `agent_runs/*.json` 自动迁移）；前端 `AgentChatController` 只订阅数据库变化并从 `events` / `messages` 表渲染对话消息，不再直接接收引擎事件。所有前端数据（报告 / 回复 / 提问 / 确认 / 表单 / HTML 等 surface）都只能由对话中的工具调用产生，`tool_calls` 记录 `surface_id`、`surfaces` 表保存由该工具调用生成的前端数据；Agent 的普通纯文本不会自动生成首页回复，首页时间流只展示工具调用产出的报告 / 回复与互动
 - **通知分析只读**：`NotificationAnalyzer` 只更新通知报告 / 摘要 / 建议，不再自动创建待办、提醒，也不自动写入长期记忆或偏好；是否处理完全由用户决定
 - `MiniAppStore`、`NotificationCenter`、`NotificationInsights`、`NotificationAnalyzer`、`AgentSurfaceStore`、`ProactiveEngine`：本地数据与后台分析

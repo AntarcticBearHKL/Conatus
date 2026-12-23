@@ -639,6 +639,82 @@ public final class AgentRun {
         }
     }
 
+    /**
+     * Conversation turn for foreground interaction: sends the visible user
+     * text + an automatic current-screen context (UI tree text and optional
+     * screenshot) to the model, while the transcript only renders the user's
+     * own words.
+     */
+    public void submitWithScreenContext(String rawText, @Nullable String screenContext, @Nullable byte[] jpeg) {
+        if (isWorking()) return;
+        String text = rawText == null ? "" : rawText.trim();
+        if (text.isEmpty()) return;
+        reloadKey();
+        if (!hasApiKey()) {
+            emitErrorEvent("API Key 未设置，请长按底栏重新填写。", true);
+            return;
+        }
+        if (waitingSurface) {
+            answerWaitingWithText(text);
+            return;
+        }
+        final String prompt = text;
+        final String contextText = screenContext == null ? "" : screenContext.trim();
+        final byte[] imageBytes = jpeg;
+        setState(STATE_MODEL);
+        final int sendGeneration = generation;
+        imageExecutor.execute(() -> {
+            String dataUrl = null;
+            if (imageBytes != null && imageBytes.length > 0) {
+                try {
+                    dataUrl = "data:image/jpeg;base64,"
+                            + Base64.encodeToString(imageBytes, Base64.NO_WRAP);
+                } catch (Throwable error) {
+                    Log.e(TAG, "Unable to encode foreground screenshot", error);
+                }
+            }
+            final String url = dataUrl;
+            mainHandler.post(() -> {
+                if (sendGeneration != generation || stopRequested) return;
+                appendUserContextMessage(prompt, contextText, url);
+                JSONObject event = event("user");
+                try {
+                    event.put("text", prompt);
+                } catch (Exception ignored) {
+                }
+                emitEvent(event);
+                turnUsedTools = false;
+                turnAnswerSurface = false;
+                beginRun();
+            });
+        });
+    }
+
+    private void appendUserContextMessage(String displayText, String contextText, @Nullable String dataUrl) {
+        try {
+            String modelText = displayText == null ? "" : displayText;
+            if (contextText != null && !contextText.isEmpty()) {
+                modelText = modelText + "\n\n" + contextText;
+            }
+            JSONObject user = new JSONObject();
+            user.put("role", "user");
+            JSONArray content = new JSONArray();
+            content.put(new JSONObject().put("type", "text").put("text", modelText));
+            if (dataUrl != null && !dataUrl.isEmpty()) {
+                JSONObject imagePart = new JSONObject();
+                imagePart.put("type", "image_url");
+                imagePart.put("image_url", new JSONObject().put("url", dataUrl));
+                content.put(imagePart);
+            }
+            user.put("content", content);
+            synchronized (messageLock) {
+                messages.put(user);
+            }
+        } catch (Exception error) {
+            Log.e(TAG, "Unable to append screen context message", error);
+        }
+    }
+
     private void beginRun() {
         pendingScreenImage = null;
         round = 0;
@@ -2541,6 +2617,7 @@ public final class AgentRun {
                     + "- 创建 surface 后不要在正文里重复整张卡片的内容；最终文本只写「完事」。\n"
                     + "\n"
                     + "【屏幕操作】\n"
+                    + "- 浮动快捷对话的消息会自动附带发送时的前台截图和 UI 树（格式同 observe_screen，含 eid），可以直接据此操作；界面变化后再调用 observe_screen 刷新。\n"
                     + "- 操作其他 App 前先调用 observe_screen，拿 eid；优先 tap_element / type_text / scroll / press_key，坐标动作只在拿不到 eid 时用。\n"
                     + "- 动作结果会直接带新的 elements；eid 只对当前快照有效，过期就重新 observe_screen。\n"
                     + "- 如果 observe_screen 报无障碍未开启，调用 open_accessibility_settings，让用户启用棱跃的屏幕服务。\n"

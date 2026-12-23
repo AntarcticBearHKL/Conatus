@@ -5,56 +5,55 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
-import android.content.res.ColorStateList;
+import android.content.SharedPreferences;
 import android.graphics.PixelFormat;
-import android.graphics.drawable.GradientDrawable;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
+import android.view.LayoutInflater;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.WindowManager;
 import android.view.accessibility.AccessibilityNodeInfo;
-import android.widget.FrameLayout;
-import android.widget.ImageView;
 
 /**
- * Global floating bubble shown over other apps through the accessibility
- * overlay window. It is draggable along the screen and a tap starts the live
- * session on top of whatever app is currently open, including the launcher's
- * home surface. The bubble stays hidden over full-screen PRISM DIVE pages, the
- * summoned conversation and the lock screen.
+ * Function-oriented floating entry replacing the old round star bubble.
+ *
+ * <p>An edge-docked vertical tool strip with two explicit actions: the top
+ * segment is "语音" (opens the floating conversation and starts one-shot voice
+ * capture) and the bottom segment is "文字" (opens the same conversation with
+ * the text keyboard). It drags freely, then snaps to the nearest left/right
+ * screen edge and remembers its position. The Skydive live takeover entry is
+ * intentionally paused: this strip never starts a Live session.</p>
  */
 final class AgentLauncherOverlay {
     private static final String TAG = "CreamAgentBubble";
+    private static final String PREFS = "cream_launcher";
+    private static final String PREF_X = "agent_dock_x";
+    private static final String PREF_Y = "agent_dock_y";
 
     private static final Handler main = new Handler(Looper.getMainLooper());
     private static CreamAccessibilityService service;
     private static WindowManager wm;
-    private static View bubble;
+    private static View dock;
     private static WindowManager.LayoutParams lp;
     private static boolean added;
     private static boolean receiverRegistered;
     private static String lastForeignPackage = "";
-    private static int sizePx;
-    private static int marginPx;
+    private static int widthPx;
+    private static int heightPx;
     private static int touchSlop;
+    private static int screenW;
+    private static int screenH;
     private static float downRawX;
     private static float downRawY;
     private static int startX;
     private static int startY;
     private static boolean dragging;
-    private static boolean longPressed;
-    private static final Runnable longPressRunnable = () -> {
-        if (dragging || service == null) return;
-        longPressed = true;
-        if (bubble != null) bubble.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
-        AgentOverlayActivity.open(service);
-    };
 
     private static final BroadcastReceiver screenReceiver = new BroadcastReceiver() {
         @Override
@@ -76,8 +75,10 @@ final class AgentLauncherOverlay {
         service = svc;
         wm = (WindowManager) svc.getSystemService(Context.WINDOW_SERVICE);
         touchSlop = ViewConfiguration.get(svc).getScaledTouchSlop();
-        sizePx = dp(svc, 44);
-        marginPx = dp(svc, 3);
+        screenW = svc.getResources().getDisplayMetrics().widthPixels;
+        screenH = svc.getResources().getDisplayMetrics().heightPixels;
+        widthPx = dp(svc, 52);
+        heightPx = dp(svc, 96);
         if (!receiverRegistered) {
             try {
                 IntentFilter filter = new IntentFilter();
@@ -86,11 +87,9 @@ final class AgentLauncherOverlay {
                 svc.registerReceiver(screenReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
                 receiverRegistered = true;
             } catch (Exception error) {
-                Log.w(TAG, "Unable to register bubble receiver", error);
+                Log.w(TAG, "Unable to register dock receiver", error);
             }
         }
-        // If the service (re)connects while a foreign app is already open,
-        // ask the active window who is in front so the bubble appears at once.
         main.postDelayed(() -> {
             if (service == null) return;
             try {
@@ -112,12 +111,31 @@ final class AgentLauncherOverlay {
         }
         receiverRegistered = false;
         main.removeCallbacks(ownRecheckRunnable);
-        main.removeCallbacks(longPressRunnable);
         main.post(() -> {
             hide();
             service = null;
             wm = null;
+            dock = null;
+            lp = null;
             lastForeignPackage = "";
+            dragging = false;
+        });
+    }
+
+    static void onConfigurationChanged() {
+        main.post(() -> {
+            if (service == null || wm == null) return;
+            screenW = service.getResources().getDisplayMetrics().widthPixels;
+            screenH = service.getResources().getDisplayMetrics().heightPixels;
+            widthPx = dp(service, 52);
+            heightPx = dp(service, 96);
+            if (added && dock != null && lp != null) {
+                clampDockPosition(false);
+                try {
+                    wm.updateViewLayout(dock, lp);
+                } catch (Exception ignored) {
+                }
+            }
         });
     }
 
@@ -146,8 +164,6 @@ final class AgentLauncherOverlay {
     private static void handleForeground(String pkg) {
         if (service == null || wm == null) return;
         if (pkg.equals(service.getPackageName())) {
-            // The launcher home surface allows the floating live bubble; other own
-            // screens (quick chat, key dialog, provider settings, full pages) hide it.
             if (isOwnHomeForeground()) {
                 lastForeignPackage = pkg;
                 if (isLocked(service)) {
@@ -157,9 +173,7 @@ final class AgentLauncherOverlay {
                 show();
                 return;
             }
-            // Adding our own accessibility overlay also produces window events
-            // tagged with our package. Only hide when our real UI (launcher or
-            // the summoned conversation) is actually the active window; during
+            // Our own overlay conversation or full-screen page: hide; during
             // transitions re-check shortly instead of guessing.
             String active = activeRootPackage();
             if (active.equals(service.getPackageName())) {
@@ -171,8 +185,6 @@ final class AgentLauncherOverlay {
             return;
         }
         if ("com.android.systemui".equals(pkg) || "android".equals(pkg)) {
-            // Transient system UI windows (status bar, volume, shade) should
-            // not clear the bubble; it stays tied to the app underneath.
             return;
         }
         lastForeignPackage = pkg;
@@ -183,7 +195,7 @@ final class AgentLauncherOverlay {
         show();
     }
 
-    /** Called when our own overlay conversation closes: bring the bubble back. */
+    /** Called when our own overlay conversation closes: bring the dock back. */
     static void onOwnUiHidden() {
         main.postDelayed(AgentLauncherOverlay::refresh, 280L);
     }
@@ -240,7 +252,7 @@ final class AgentLauncherOverlay {
         return "";
     }
 
-    /** Live mode replaces the bubble with the real-time HUD. */
+    /** Live mode (when resumed later) replaces the dock with the live surface. */
     static void onLiveSessionStarted() {
         main.post(AgentLauncherOverlay::hide);
     }
@@ -248,26 +260,44 @@ final class AgentLauncherOverlay {
     private static void show() {
         if (service == null || wm == null || added || isLocked(service)) return;
         if (LiveAgentSession.isSessionActive()) return;
-        if (bubble == null) bubble = buildBubble(service);
-        if (bubble == null) return;
+        if (dock == null) dock = buildDock(service);
+        if (dock == null) return;
+        screenW = service.getResources().getDisplayMetrics().widthPixels;
+        screenH = service.getResources().getDisplayMetrics().heightPixels;
+        widthPx = dp(service, 52);
+        heightPx = dp(service, 96);
+        SharedPreferences prefs = service.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        int defaultX = Math.max(0, screenW - widthPx);
+        int defaultY = Math.max(dp(service, 24), Math.round(screenH * 0.55f) - heightPx / 2);
         WindowManager.LayoutParams params = new WindowManager.LayoutParams(
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                WindowManager.LayoutParams.WRAP_CONTENT,
+                widthPx,
+                heightPx,
                 WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
                         | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                 PixelFormat.TRANSLUCENT);
         params.gravity = Gravity.TOP | Gravity.START;
-        int screenW = service.getResources().getDisplayMetrics().widthPixels;
-        int screenH = service.getResources().getDisplayMetrics().heightPixels;
-        params.x = Math.max(marginPx, screenW - sizePx - marginPx);
-        params.y = Math.max(marginPx, Math.round(screenH * 0.55f));
+        params.x = clamp(prefs.getInt(PREF_X, defaultX), 0, Math.max(0, screenW - widthPx));
+        params.y = clamp(prefs.getInt(PREF_Y, defaultY), 0, Math.max(0, screenH - heightPx));
+        params.layoutInDisplayCutoutMode = WindowManager.LayoutParams
+                .LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
+        params.setFitInsetsTypes(0);
+        params.setFitInsetsSides(0);
         lp = params;
         try {
-            wm.addView(bubble, params);
+            wm.addView(dock, params);
             added = true;
+            dock.post(() -> {
+                if (!added || dock == null || lp == null) return;
+                clampDockPosition(false);
+                try {
+                    wm.updateViewLayout(dock, lp);
+                } catch (Exception ignored) {
+                }
+            });
         } catch (Exception error) {
-            Log.w(TAG, "Unable to show agent bubble", error);
+            Log.w(TAG, "Unable to show agent dock", error);
             added = false;
         }
     }
@@ -275,113 +305,137 @@ final class AgentLauncherOverlay {
     private static void hide() {
         if (!added) return;
         try {
-            if (wm != null && bubble != null) wm.removeView(bubble);
+            if (wm != null && dock != null) wm.removeView(dock);
         } catch (Exception ignored) {
         }
         added = false;
     }
 
-    private static View buildBubble(Context context) {
-        int size = sizePx;
-        FrameLayout root = new FrameLayout(context);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setShape(GradientDrawable.OVAL);
-        bg.setColor(0xF5FFFBF5);
-        bg.setStroke(Math.max(1, dp(context, 1)), 0x30000000);
-        root.setBackground(bg);
-        root.setContentDescription("开始实时接管；长按打开快捷对话");
-        ImageView icon = new ImageView(context);
-        icon.setImageResource(R.drawable.ic_report_proactive);
-        icon.setImageTintList(ColorStateList.valueOf(0xFFD95F3D));
-        int pad = dp(context, 10);
-        icon.setPadding(pad, pad, pad, pad);
-        icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        root.addView(icon, new FrameLayout.LayoutParams(size, size));
-        root.setOnTouchListener(AgentLauncherOverlay::onBubbleTouch);
-        return root;
+    private static View buildDock(Context context) {
+        try {
+            View root = LayoutInflater.from(context).inflate(R.layout.agent_launcher_dock, null);
+            attachDockTouch(root, 0);
+            View voice = root.findViewById(R.id.agent_dock_voice);
+            if (voice != null) attachDockTouch(voice, 1);
+            View text = root.findViewById(R.id.agent_dock_text);
+            if (text != null) attachDockTouch(text, 2);
+            return root;
+        } catch (Exception error) {
+            Log.w(TAG, "Unable to inflate agent dock", error);
+            return null;
+        }
     }
 
-    private static boolean onBubbleTouch(View view, MotionEvent event) {
-        if (lp == null || wm == null) return false;
-        switch (event.getActionMasked()) {
-            case MotionEvent.ACTION_DOWN:
-                downRawX = event.getRawX();
-                downRawY = event.getRawY();
-                startX = lp.x;
-                startY = lp.y;
-                dragging = false;
-                longPressed = false;
-                main.removeCallbacks(longPressRunnable);
-                main.postDelayed(longPressRunnable, 520L);
-                return true;
-            case MotionEvent.ACTION_MOVE: {
-                if (longPressed) return true;
-                float dx = event.getRawX() - downRawX;
-                float dy = event.getRawY() - downRawY;
-                if (!dragging && (Math.abs(dx) > touchSlop || Math.abs(dy) > touchSlop)) {
-                    dragging = true;
-                    main.removeCallbacks(longPressRunnable);
-                }
-                if (dragging) {
-                    int screenW = service == null
-                            ? view.getResources().getDisplayMetrics().widthPixels
-                            : service.getResources().getDisplayMetrics().widthPixels;
-                    int screenH = service == null
-                            ? view.getResources().getDisplayMetrics().heightPixels
-                            : service.getResources().getDisplayMetrics().heightPixels;
-                    int nx = Math.max(0, Math.min(screenW - sizePx, startX + Math.round(dx)));
-                    int ny = Math.max(0, Math.min(screenH - sizePx, startY + Math.round(dy)));
-                    if (nx != lp.x || ny != lp.y) {
-                        lp.x = nx;
-                        lp.y = ny;
+    private static void attachDockTouch(View view, final int action) {
+        if (view == null) return;
+        view.setOnTouchListener((v, event) -> {
+            if (lp == null || wm == null) return false;
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    downRawX = event.getRawX();
+                    downRawY = event.getRawY();
+                    startX = lp.x;
+                    startY = lp.y;
+                    dragging = false;
+                    v.setAlpha(0.72f);
+                    return true;
+                case MotionEvent.ACTION_MOVE: {
+                    float dx = event.getRawX() - downRawX;
+                    float dy = event.getRawY() - downRawY;
+                    if (!dragging && (Math.abs(dx) > touchSlop || Math.abs(dy) > touchSlop)) {
+                        dragging = true;
+                    }
+                    if (dragging) {
+                        int w = dockWidthPx();
+                        int h = dockHeightPx();
+                        lp.x = clamp(startX + Math.round(dx), 0, Math.max(0, screenW - w));
+                        lp.y = clamp(startY + Math.round(dy), 0, Math.max(0, screenH - h));
                         try {
-                            wm.updateViewLayout(bubble, lp);
+                            wm.updateViewLayout(dock, lp);
                         } catch (Exception ignored) {
                         }
                     }
-                }
-                return true;
-            }
-            case MotionEvent.ACTION_UP:
-                main.removeCallbacks(longPressRunnable);
-                if (longPressed) {
-                    longPressed = false;
                     return true;
                 }
-                if (dragging) {
-                    dragging = false;
-                    snapToEdge();
-                } else {
-                    view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
-                    // Primary tap: start the Skydive-style live session.
-                    // Long press keeps the previous floating quick-chat panel.
-                    if (service != null) LiveStartActivity.start(service);
-                }
-                return true;
-            case MotionEvent.ACTION_CANCEL:
-                main.removeCallbacks(longPressRunnable);
-                longPressed = false;
-                if (dragging) {
-                    dragging = false;
-                    snapToEdge();
-                }
-                return true;
-            default:
-                return true;
-        }
+                case MotionEvent.ACTION_UP:
+                    v.setAlpha(1f);
+                    if (dragging) {
+                        dragging = false;
+                        snapToEdge();
+                    } else {
+                        v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+                        if (action == 1) openVoiceConversation();
+                        else if (action == 2) openTextConversation();
+                    }
+                    return true;
+                case MotionEvent.ACTION_CANCEL:
+                    v.setAlpha(1f);
+                    if (dragging) {
+                        dragging = false;
+                        snapToEdge();
+                    }
+                    return true;
+                default:
+                    return true;
+            }
+        });
+    }
+
+    private static void openVoiceConversation() {
+        if (service == null) return;
+        hide();
+        AgentOverlayActivity.openVoice(service);
+    }
+
+    private static void openTextConversation() {
+        if (service == null) return;
+        hide();
+        AgentOverlayActivity.open(service);
     }
 
     private static void snapToEdge() {
-        if (lp == null || wm == null || bubble == null) return;
-        int screenW = service == null
-                ? bubble.getResources().getDisplayMetrics().widthPixels
-                : service.getResources().getDisplayMetrics().widthPixels;
-        lp.x = lp.x + sizePx / 2 < screenW / 2
-                ? marginPx : Math.max(marginPx, screenW - sizePx - marginPx);
+        if (lp == null || wm == null || dock == null) return;
+        int w = dockWidthPx();
+        int h = dockHeightPx();
+        lp.x = lp.x + w / 2 < screenW / 2 ? 0 : Math.max(0, screenW - w);
+        lp.y = clamp(lp.y, dp(service, 24), Math.max(dp(service, 24), screenH - h - dp(service, 24)));
         try {
-            wm.updateViewLayout(bubble, lp);
+            wm.updateViewLayout(dock, lp);
         } catch (Exception ignored) {
         }
+        saveDockPosition();
+    }
+
+    private static void clampDockPosition(boolean persist) {
+        if (lp == null) return;
+        int w = dockWidthPx();
+        int h = dockHeightPx();
+        int minY = service == null ? 0 : dp(service, 24);
+        lp.x = clamp(lp.x, 0, Math.max(0, screenW - w));
+        lp.y = clamp(lp.y, minY, Math.max(minY, screenH - h - minY));
+        if (persist) saveDockPosition();
+    }
+
+    private static void saveDockPosition() {
+        if (service == null || lp == null) return;
+        service.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                .putInt(PREF_X, lp.x)
+                .putInt(PREF_Y, lp.y)
+                .apply();
+    }
+
+    private static int dockWidthPx() {
+        if (dock != null && dock.getWidth() > 0) return dock.getWidth();
+        return widthPx;
+    }
+
+    private static int dockHeightPx() {
+        if (dock != null && dock.getHeight() > 0) return dock.getHeight();
+        return heightPx;
+    }
+
+    private static int clamp(int value, int min, int max) {
+        return Math.max(min, Math.min(max, value));
     }
 
     private static int dp(Context context, float value) {

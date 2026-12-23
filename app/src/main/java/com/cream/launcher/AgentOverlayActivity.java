@@ -1,8 +1,10 @@
 package com.cream.launcher;
 
+import android.Manifest;
 import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.os.Bundle;
@@ -18,7 +20,10 @@ import android.view.WindowManager;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import androidx.annotation.Nullable;
 
@@ -36,6 +41,8 @@ import java.util.UUID;
  */
 public final class AgentOverlayActivity extends Activity {
     private static final String TAG = "CreamAgentOverlay";
+    private static final String EXTRA_OPEN_VOICE = "open_voice";
+    private static final int REQ_RECORD_AUDIO = 7311;
     private static volatile boolean showing;
 
     static boolean isShowing() {
@@ -46,6 +53,14 @@ public final class AgentOverlayActivity extends Activity {
     protected void onResume() {
         super.onResume();
         showing = true;
+        if (autoVoicePending) {
+            autoVoicePending = false;
+            if (card != null) {
+                card.postDelayed(() -> {
+                    if (!isFinishing() && !isDestroyed()) startVoiceCapture();
+                }, 260L);
+            }
+        }
     }
 
     @Override
@@ -62,12 +77,31 @@ public final class AgentOverlayActivity extends Activity {
     private FrameLayout stage;
     private FrameLayout card;
     private int statusBarInsetPx;
+    @Nullable
+    private EditText inputField;
+    @Nullable
+    private ImageView micButton;
+    @Nullable
+    private VoiceInput voiceInput;
+    private boolean voiceMode;
+    private boolean autoVoicePending;
+    private boolean pendingVoiceStart;
 
-    /** Opens a fresh floating conversation over the current app. */
+    /** Opens a fresh floating conversation over the current app (text keyboard mode). */
     static void open(Context context) {
+        openInternal(context, false);
+    }
+
+    /** Opens the same conversation and starts a one-shot voice capture. */
+    static void openVoice(Context context) {
+        openInternal(context, true);
+    }
+
+    private static void openInternal(Context context, boolean voice) {
         if (context == null) return;
         try {
             Intent intent = new Intent(context, AgentOverlayActivity.class);
+            if (voice) intent.putExtra(EXTRA_OPEN_VOICE, true);
             // Always replace any previous overlay conversation with a fresh one;
             // the overlay lives in its own task so this never touches the
             // launcher or the app underneath.
@@ -81,6 +115,7 @@ public final class AgentOverlayActivity extends Activity {
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        voiceMode = getIntent() != null && getIntent().getBooleanExtra(EXTRA_OPEN_VOICE, false);
 
         Window window = getWindow();
         window.setBackgroundDrawableResource(android.R.color.transparent);
@@ -147,6 +182,7 @@ public final class AgentOverlayActivity extends Activity {
                 },
                 () -> {
                 });
+        controller.setScreenContextEnabled(true);
         controller.setOnWorkStateChanged(() -> {
             if (isFinishing() || isDestroyed()) return;
             boolean working = activeRun != null && activeRun.isWorking();
@@ -182,19 +218,176 @@ public final class AgentOverlayActivity extends Activity {
                     headerTitle.setText(labeled);
                 }
             });
-            input.requestFocus();
-            input.postDelayed(() -> {
-                if (isFinishing() || isDestroyed()) return;
-                try {
-                    InputMethodManager imm =
-                            (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
-                    if (imm != null) imm.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT);
-                } catch (Throwable ignored) {
-                }
-            }, 220L);
+            if (!voiceMode) {
+                input.requestFocus();
+                input.postDelayed(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    try {
+                        InputMethodManager imm =
+                                (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+                        if (imm != null) imm.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT);
+                    } catch (Throwable ignored) {
+                    }
+                }, 220L);
+            } else {
+                input.clearFocus();
+            }
         }
 
         controller.setVisible(true);
+        inputField = input;
+        setupVoiceInput(input);
+        if (voiceMode) autoVoicePending = true;
+    }
+
+    // ------------------------------------------------------------------ voice input
+
+    private void setupVoiceInput(EditText input) {
+        voiceInput = new VoiceInput(this, new VoiceInput.Listener() {
+            @Override
+            public void onState(int state) {
+                if (isFinishing() || isDestroyed()) return;
+                updateVoiceUi(state);
+            }
+
+            @Override
+            public void onTranscript(String text) {
+                if (isFinishing() || isDestroyed()) return;
+                updateVoiceUi(VoiceInput.STATE_IDLE);
+                String spoken = text == null ? "" : text.trim();
+                if (spoken.isEmpty() || controller == null) return;
+                if (inputField != null) inputField.setText("");
+                controller.submitText(spoken);
+            }
+
+            @Override
+            public void onError(String message) {
+                if (isFinishing() || isDestroyed()) return;
+                updateVoiceUi(VoiceInput.STATE_IDLE);
+                Toast.makeText(AgentOverlayActivity.this,
+                        message == null || message.trim().isEmpty() ? "语音输入失败" : message,
+                        Toast.LENGTH_SHORT).show();
+            }
+        });
+        if (input == null) return;
+        View parent = (View) input.getParent();
+        if (parent instanceof LinearLayout) {
+            LinearLayout row = (LinearLayout) parent;
+            ImageView mic = new ImageView(this);
+            mic.setImageResource(R.drawable.ic_mic);
+            mic.setColorFilter(getColor(R.color.ink_soft));
+            mic.setContentDescription("语音输入");
+            mic.setClickable(true);
+            mic.setFocusable(true);
+            mic.setPadding(dp(9), dp(9), dp(9), dp(9));
+            mic.setOnClickListener(v -> onMicTapped());
+            int size = dp(40);
+            LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(size, size);
+            mlp.leftMargin = dp(2);
+            mlp.rightMargin = dp(2);
+            int index = row.indexOfChild(input);
+            row.addView(mic, index + 1, mlp);
+            micButton = mic;
+        }
+        updateVoiceUi(VoiceInput.STATE_IDLE);
+    }
+
+    private void onMicTapped() {
+        if (voiceInput == null) return;
+        int state = voiceInput.getState();
+        if (state == VoiceInput.STATE_RECORDING) {
+            voiceInput.stopAndTranscribe();
+            return;
+        }
+        if (state == VoiceInput.STATE_TRANSCRIBING) {
+            voiceInput.cancel();
+            return;
+        }
+        startVoiceCapture();
+    }
+
+    private void startVoiceCapture() {
+        if (controller == null || controller.isBusy()) {
+            Toast.makeText(this, "正在处理上一条，请稍候", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        ProviderStore.Config voiceProvider = ProviderStore.active(this, ProviderStore.MODE_AR);
+        if (voiceProvider == null || !voiceProvider.usable()) {
+            Toast.makeText(this, "未配置 AR Provider，请先在 设置 → AR Provider 中配置",
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                != PackageManager.PERMISSION_GRANTED) {
+            pendingVoiceStart = true;
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_RECORD_AUDIO);
+            return;
+        }
+        if (inputField != null) {
+            inputField.clearFocus();
+            InputMethodManager imm =
+                    (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (imm != null) imm.hideSoftInputFromWindow(inputField.getWindowToken(), 0);
+        }
+        if (voiceInput == null || !voiceInput.start()) {
+            Toast.makeText(this, "麦克风不可用", Toast.LENGTH_SHORT).show();
+            updateVoiceUi(VoiceInput.STATE_IDLE);
+        }
+    }
+
+    private void updateVoiceUi(int state) {
+        if (micButton == null) return;
+        int tint;
+        String description;
+        if (state == VoiceInput.STATE_RECORDING) {
+            tint = getColor(R.color.accent);
+            description = "结束语音输入";
+        } else if (state == VoiceInput.STATE_TRANSCRIBING) {
+            tint = getColor(R.color.muted);
+            description = "正在转写";
+        } else {
+            tint = getColor(R.color.ink_soft);
+            description = "语音输入";
+        }
+        micButton.setColorFilter(tint);
+        micButton.setAlpha(state == VoiceInput.STATE_TRANSCRIBING ? 0.66f : 1f);
+        micButton.setContentDescription(description);
+        micButton.animate().cancel();
+        micButton.animate()
+                .scaleX(state == VoiceInput.STATE_RECORDING ? 1.12f : 1f)
+                .scaleY(state == VoiceInput.STATE_RECORDING ? 1.12f : 1f)
+                .setDuration(120L)
+                .start();
+        if (inputField != null) {
+            if (state == VoiceInput.STATE_RECORDING) {
+                inputField.setHint("正在收音，再点麦克风结束");
+            } else if (state == VoiceInput.STATE_TRANSCRIBING) {
+                inputField.setHint("正在转写…");
+            } else {
+                inputField.setHint(R.string.agent_input_hint);
+            }
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions,
+                                           int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode != REQ_RECORD_AUDIO) return;
+        boolean shouldStart = pendingVoiceStart;
+        pendingVoiceStart = false;
+        boolean granted = checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                == PackageManager.PERMISSION_GRANTED;
+        if (!granted) {
+            Toast.makeText(this, "未授权麦克风，无法语音输入", Toast.LENGTH_SHORT).show();
+            updateVoiceUi(VoiceInput.STATE_IDLE);
+            return;
+        }
+        if (shouldStart && card != null) {
+            card.postDelayed(() -> {
+                if (!isFinishing() && !isDestroyed()) startVoiceCapture();
+            }, 80L);
+        }
     }
 
     /** Sizes the floating card with clear margins around the app underneath. */
@@ -229,6 +422,7 @@ public final class AgentOverlayActivity extends Activity {
 
     @Override
     protected void onStop() {
+        if (voiceInput != null) voiceInput.cancel();
         // Leaving an untouched conversation (e.g. pressing Home) discards the
         // empty run instead of leaving a blank entry in the chat list.
         if (!isFinishing() && run != null && !run.isWorking() && !run.hasMessages()) {
@@ -239,6 +433,14 @@ public final class AgentOverlayActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        pendingVoiceStart = false;
+        if (voiceInput != null) {
+            try {
+                voiceInput.cancel();
+            } catch (Throwable ignored) {
+            }
+            voiceInput = null;
+        }
         if (controller != null) controller.destroy();
         controller = null;
         if (run != null && !run.isWorking() && !run.hasMessages()) {
