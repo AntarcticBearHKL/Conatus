@@ -1320,6 +1320,8 @@ final class LiveAgentSession {
             TimelineEntry entry = addTimeline(TL_TOOL, title, body, "", TL_STATE_RUNNING);
             task.entryIds[i] = entry.id;
         }
+        // Do not keep the conversation panel covering the app while tools run.
+        LiveHudOverlay.collapsePanelForAction();
         notifyState();
         ExecutorService executor = actionExecutor;
         if (executor == null || executor.isShutdown()) {

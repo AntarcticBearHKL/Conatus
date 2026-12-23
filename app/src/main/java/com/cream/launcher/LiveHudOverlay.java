@@ -87,6 +87,8 @@ final class LiveHudOverlay {
     private static int startX;
     private static int startY;
     private static boolean dragging;
+    private static float handleDownY;
+    private static boolean handleDragged;
 
     private static final Map<Long, EntryHolder> entryViews = new LinkedHashMap<>();
     private static final List<Long> renderedIds = new ArrayList<>();
@@ -549,6 +551,16 @@ final class LiveHudOverlay {
         LiveAgentSession.onHudPanelChanged(false);
     }
 
+    /**
+     * Tucks the conversation panel into the floating ball while the agent is
+     * operating the screen, so the panel does not keep covering the app.
+     */
+    static void collapsePanelForAction() {
+        if (!attached || service == null || wm == null) return;
+        if (!LiveAgentSession.isSessionActive() || !overlayVisible || lockedHidden) return;
+        if (panelOpen && panelAdded) closePanelToBall();
+    }
+
     private static void refreshStateNow() {
         main.removeCallbacks(coalescedRefreshRunnable);
         refreshPending = false;
@@ -885,6 +897,25 @@ final class LiveHudOverlay {
                     }
                 });
             }
+            View handle = root.findViewById(R.id.live_panel_handle);
+            if (handle != null) {
+                handle.setOnClickListener(v -> closePanelToBall());
+                handle.setOnTouchListener((v, event) -> {
+                    int action = event.getActionMasked();
+                    if (action == MotionEvent.ACTION_DOWN) {
+                        handleDownY = event.getRawY();
+                        handleDragged = false;
+                        return false;
+                    }
+                    if (action == MotionEvent.ACTION_MOVE && !handleDragged
+                            && event.getRawY() - handleDownY > dp(18)) {
+                        handleDragged = true;
+                        closePanelToBall();
+                        return true;
+                    }
+                    return false;
+                });
+            }
             View pause = root.findViewById(R.id.live_btn_pause);
             if (pause != null) pause.setOnClickListener(v -> onPauseButton());
             View stop = root.findViewById(R.id.live_btn_stop);
@@ -900,15 +931,23 @@ final class LiveHudOverlay {
     private static void onPauseButton() {
         LiveAgentSession s = LiveAgentSession.current();
         if (s == null) return;
-        if (s.isApprovalPending()) s.approve(false);
-        else s.togglePauseByUser();
+        if (s.isApprovalPending()) {
+            s.approve(false);
+            closePanelToBall();
+        } else {
+            s.togglePauseByUser();
+        }
     }
 
     private static void onStopButton() {
         LiveAgentSession s = LiveAgentSession.current();
         if (s == null) return;
-        if (s.isApprovalPending()) s.approve(true);
-        else s.stopByUser("hud_stop");
+        if (s.isApprovalPending()) {
+            s.approve(true);
+            closePanelToBall();
+        } else {
+            s.stopByUser("hud_stop");
+        }
     }
 
     private static void applyPanelHeightCap() {
