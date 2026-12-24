@@ -9,6 +9,21 @@
     android:contentDescription="棱跃悬浮工具条：语音提问、文字对话"
     android:elevation="12dp">
 
+    <ImageView
+        android:id="@+id/agent_dock_blur"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:contentDescription="@null"
+        android:importantForAccessibility="no"
+        android:scaleType="fitXY" />
+
+    <View
+        android:id="@+id/agent_dock_tint"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#8CFFFFFF"
+        android:importantForAccessibility="no" />
+
     <LinearLayout
         android:id="@+id/agent_dock_content"
         android:layout_width="match_parent"
