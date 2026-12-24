@@ -5,12 +5,15 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.SharedPreferences;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Paint;
 import android.graphics.PixelFormat;
+import android.graphics.Rect;
 import android.graphics.drawable.GradientDrawable;
 import android.hardware.display.DisplayManager;
-import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
@@ -19,49 +22,46 @@ import android.view.Display;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.LayoutInflater;
+import android.view.MotionEvent;
 import android.view.Surface;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.WindowManager;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-
 /**
  * Function-oriented floating entry replacing the old round star bubble.
  *
- * <p>A fixed dual-action strip anchored to the midpoint of the physical long
- * edge (the natural right side of the phone): "语音" opens the floating
- * conversation and starts one-shot voice capture; "文字" opens the same
- * conversation with the text keyboard. It cannot be dragged. When the device
- * rotates, the physical anchor stays the same; the strip switches between a
- * vertical and horizontal layout and keeps icons/labels upright for the
- * current display orientation, with each action staying in its physical half.</p>
+ * <p>Two explicit actions: "语音" opens the floating conversation and starts
+ * one-shot voice capture; "文字" opens the same conversation with the text
+ * keyboard. The strip can be dragged directly anywhere on screen and remembers
+ * its normalized position; before any drag it defaults to the midpoint of the
+ * physical long edge and follows rotation without drifting.</p>
  *
- * <p>The background uses the system compositor's full-frame-rate backdrop blur
- * ({@code FLAG_BLUR_BEHIND} + {@code setBlurBehindRadius}) behind a flat neutral
- * 55% pure-white/pure-dark tint, so it samples the app behind on every frame
- * without the ~3 FPS accessibility-screenshot limit.</p>
+ * <p>Its background is a fixed, pre-painted full-screen diffuse gradient
+ * (neutral cool pastel mesh for light mode, deep neutral mesh for dark mode)
+ * blurred once with a true separable Gaussian kernel. On show / drag the dock
+ * simply samples the corresponding region of that already-blurred full-screen
+ * picture, so moving it reveals different parts of the same diffuse field with
+ * no screen capture, no system blur dependency and no per-frame sampling cost.</p>
  */
 final class AgentLauncherOverlay {
     private static final String TAG = "CreamAgentBubble";
+    private static final String PREFS = "cream_launcher";
+    private static final String PREF_CUSTOM = "agent_dock_custom";
+    private static final String PREF_FRAC_X = "agent_dock_frac_x";
+    private static final String PREF_FRAC_Y = "agent_dock_frac_y";
     private static final int DOCK_SHORT_DP = 68;
     private static final int DOCK_LONG_DP = 128;
     private static final int DOCK_CORNER_DP = 8;
-    private static final int DOCK_BLUR_RADIUS_DP = 24;
-    private static final int DOCK_TINT_LIGHT = 0x80FFFFFF; // neutral 50% white, no warm/yellow
-    private static final int DOCK_TINT_DARK = 0x80141414;  // neutral 50% near-black
     private static final int DOCK_FG_LIGHT = 0xFF262626;
     private static final int DOCK_FG_DARK = 0xFFF5F5F5;
     private static final int DOCK_DIVIDER_LIGHT = 0x26000000;
     private static final int DOCK_DIVIDER_DARK = 0x33FFFFFF;
     private static final int DOCK_ACCENT = 0xFFD95F3D;
-    private static final int DOCK_FALLBACK_LIGHT = 0xF2FFFFFF;
-    private static final int DOCK_FALLBACK_DARK = 0xF2141414;
-    private static final long BLUR_SAMPLE_INTERVAL_MS = 360L;
 
     private static final Handler main = new Handler(Looper.getMainLooper());
     private static CreamAccessibilityService service;
@@ -75,26 +75,25 @@ final class AgentLauncherOverlay {
     private static int heightPx;
     private static int screenW;
     private static int screenH;
+    private static int touchSlop;
+    private static float downRawX;
+    private static float downRawY;
+    private static int startX;
+    private static int startY;
+    private static boolean dragging;
 
-    // Fallback for devices without system backdrop blur (e.g. ro.surface_flinger.supports_background_blur=0):
-    // sample the underlying app window via accessibility screenshots (~3 FPS API cap) and run a true Gaussian blur.
-    private static final ExecutorService blurExecutor = Executors.newSingleThreadExecutor(r -> {
-        Thread t = new Thread(r, "agent-dock-blur");
-        t.setDaemon(true);
-        return t;
-    });
+    // Fixed pre-painted full-screen diffuse gradient (already Gaussian blurred),
+    // sampled at the dock's current screen position into a small reusable bitmap.
+    private static Bitmap gradientField;
+    private static boolean gradientFieldNight;
+    private static int gradientFieldW;
+    private static int gradientFieldH;
     private static ImageView blurView;
-    private static View tintView;
-    private static Bitmap currentBlur;
-    private static boolean manualBlurMode;
-    private static boolean samplingActive;
-    private static boolean sampleInFlight;
-    private static long sampleGeneration;
-    private static long blurGeneration;
-
-    private static final Runnable sampleRunnable = () -> {
-        if (samplingActive && added && !sampleInFlight) startSample();
-    };
+    private static Bitmap dockBackgroundBitmap;
+    private static Canvas dockBackgroundCanvas;
+    private static Paint samplePaint;
+    private static final Rect sampleSrc = new Rect();
+    private static final Rect sampleDst = new Rect();
 
     private static final BroadcastReceiver screenReceiver = new BroadcastReceiver() {
         @Override
@@ -115,8 +114,9 @@ final class AgentLauncherOverlay {
     static void attach(CreamAccessibilityService svc) {
         service = svc;
         wm = (WindowManager) svc.getSystemService(Context.WINDOW_SERVICE);
+        touchSlop = ViewConfiguration.get(svc).getScaledTouchSlop();
         refreshScreenMetrics(svc);
-        int[] frame = computeFixedFrame(svc);
+        int[] frame = computeDockFrame(svc);
         widthPx = frame[0];
         heightPx = frame[1];
         if (!receiverRegistered) {
@@ -158,7 +158,6 @@ final class AgentLauncherOverlay {
             dock = null;
             lp = null;
             blurView = null;
-            tintView = null;
             lastForeignPackage = "";
         });
     }
@@ -167,7 +166,7 @@ final class AgentLauncherOverlay {
         main.post(() -> {
             if (service == null || wm == null) return;
             refreshScreenMetrics(service);
-            int[] frame = computeFixedFrame(service);
+            int[] frame = computeDockFrame(service);
             widthPx = frame[0];
             heightPx = frame[1];
             if (dock != null) {
@@ -179,12 +178,11 @@ final class AgentLauncherOverlay {
                 lp.height = heightPx;
                 lp.x = frame[2];
                 lp.y = frame[3];
-                applyDockWindowEffects(lp);
                 try {
                     wm.updateViewLayout(dock, lp);
                 } catch (Exception ignored) {
                 }
-                if (manualBlurMode) startDockSampling();
+                updateDockBackgroundSample();
             }
         });
     }
@@ -320,31 +318,34 @@ final class AgentLauncherOverlay {
     }
 
     /**
-     * Fixed anchor: midpoint of the physical long edge that is the natural
-     * right side of the phone. Rotating the device keeps the strip on that same
-     * physical edge; only the logical window frame/layout adapts.
-     *
-     * @return {width, height, x, y}
+     * Computes {width, height, x, y}. Default (never dragged) is the midpoint of
+     * the physical long edge (natural right side); once the user drags the dock,
+     * its normalized center is remembered and restored on rotation.
      */
-    private static int[] computeFixedFrame(Context context) {
+    private static int[] computeDockFrame(Context context) {
         int rotation = currentRotation(context);
         boolean landscape = rotation == Surface.ROTATION_90 || rotation == Surface.ROTATION_270;
         int shortSide = dp(context, DOCK_SHORT_DP);
         int longSide = dp(context, DOCK_LONG_DP);
         int w = landscape ? longSide : shortSide;
         int h = landscape ? shortSide : longSide;
+        SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         int x;
         int y;
-        if (rotation == Surface.ROTATION_90) {
-            // Device rotated 90° CCW: natural right long edge is the logical top edge.
+        if (prefs.getBoolean(PREF_CUSTOM, false)) {
+            float fx = clampFloat(prefs.getFloat(PREF_FRAC_X, 0.94f), 0f, 1f);
+            float fy = clampFloat(prefs.getFloat(PREF_FRAC_Y, 0.5f), 0f, 1f);
+            x = Math.round(fx * screenW - w / 2f);
+            y = Math.round(fy * screenH - h / 2f);
+            x = clamp(x, 0, Math.max(0, screenW - w));
+            y = clamp(y, 0, Math.max(0, screenH - h));
+        } else if (rotation == Surface.ROTATION_90) {
             x = Math.max(0, (screenW - w) / 2);
             y = 0;
         } else if (rotation == Surface.ROTATION_180) {
-            // Natural right long edge is the logical left edge.
             x = 0;
             y = Math.max(0, (screenH - h) / 2);
         } else if (rotation == Surface.ROTATION_270) {
-            // Device rotated 270° CCW: natural right long edge is the logical bottom edge.
             x = Math.max(0, (screenW - w) / 2);
             y = Math.max(0, screenH - h);
         } else {
@@ -354,17 +355,21 @@ final class AgentLauncherOverlay {
         return new int[]{w, h, x, y};
     }
 
-    /**
-     * Lay out the two actions vertically on portrait side edges or horizontally
-     * on landscape long edges. Icons/labels stay upright for the current
-     * display orientation; each action remains in its original physical half.
-     */
+    private static void saveCustomDockPosition() {
+        if (service == null || lp == null) return;
+        float cx = (lp.x + widthPx / 2f) / Math.max(1, screenW);
+        float cy = (lp.y + heightPx / 2f) / Math.max(1, screenH);
+        service.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                .putBoolean(PREF_CUSTOM, true)
+                .putFloat(PREF_FRAC_X, clampFloat(cx, 0f, 1f))
+                .putFloat(PREF_FRAC_Y, clampFloat(cy, 0f, 1f))
+                .apply();
+    }
+
     private static void applyDockLayoutOrientation(View root) {
         if (root == null || service == null) return;
         int rotation = currentRotation(service);
         boolean landscape = rotation == Surface.ROTATION_90 || rotation == Surface.ROTATION_270;
-        // ROTATION_90: natural top is logical left. ROTATION_270: natural top is
-        // logical right. ROTATION_180: natural top is logical bottom.
         boolean voiceFirst = rotation != Surface.ROTATION_180 && rotation != Surface.ROTATION_270;
         LinearLayout content = root.findViewById(R.id.agent_dock_content);
         View voice = root.findViewById(R.id.agent_dock_voice);
@@ -401,58 +406,21 @@ final class AgentLauncherOverlay {
         }
     }
 
-    /**
-     * Neutral light/dark pure-color tint (no warm yellow). The flat semi-
-     * transparent tint sits over the system's per-frame blurred backdrop.
-     */
-    private static boolean nativeBlurSupported(Context context) {
-        if (context == null || Build.VERSION.SDK_INT < 31) return false;
-        try {
-            WindowManager manager = (WindowManager) context.getSystemService(Context.WINDOW_SERVICE);
-            return manager != null && manager.isCrossWindowBlurEnabled();
-        } catch (Throwable ignored) {
-            return false;
-        }
-    }
-
     private static void applyDockTheme(View root, Context context) {
         if (root == null || context == null) return;
-        manualBlurMode = !nativeBlurSupported(context);
         boolean night = (context.getResources().getConfiguration().uiMode
                 & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
-        int tint = night ? DOCK_TINT_DARK : DOCK_TINT_LIGHT;
-        int fallback = night ? DOCK_FALLBACK_DARK : DOCK_FALLBACK_LIGHT;
         int fgColor = night ? DOCK_FG_DARK : DOCK_FG_LIGHT;
         int dividerColor = night ? DOCK_DIVIDER_DARK : DOCK_DIVIDER_LIGHT;
         blurView = root.findViewById(R.id.agent_dock_blur);
-        tintView = root.findViewById(R.id.agent_dock_tint);
-        if (manualBlurMode) {
-            // App-side Gaussian sample background: fallback color under blur image + flat 55% tint on top.
-            try {
-                GradientDrawable bg = new GradientDrawable();
-                bg.setShape(GradientDrawable.RECTANGLE);
-                bg.setColor(fallback);
-                bg.setCornerRadius(dp(context, DOCK_CORNER_DP));
-                root.setBackground(bg);
-            } catch (Throwable ignored) {
-            }
-            if (blurView != null) blurView.setVisibility(View.VISIBLE);
-            if (tintView != null) {
-                tintView.setVisibility(View.VISIBLE);
-                tintView.setBackgroundColor(tint);
-            }
-        } else {
-            // System backdrop blur: flat translucent tint is enough; native blur shows through.
-            if (blurView != null) blurView.setVisibility(View.GONE);
-            if (tintView != null) tintView.setVisibility(View.GONE);
-            try {
-                GradientDrawable bg = new GradientDrawable();
-                bg.setShape(GradientDrawable.RECTANGLE);
-                bg.setColor(tint);
-                bg.setCornerRadius(dp(context, DOCK_CORNER_DP));
-                root.setBackground(bg);
-            } catch (Throwable ignored) {
-            }
+        if (blurView != null) blurView.setVisibility(View.VISIBLE);
+        try {
+            GradientDrawable bg = new GradientDrawable();
+            bg.setShape(GradientDrawable.RECTANGLE);
+            bg.setColor(night ? 0xF21B1D22 : 0xF2F5F7FA);
+            bg.setCornerRadius(dp(context, DOCK_CORNER_DP));
+            root.setBackground(bg);
+        } catch (Throwable ignored) {
         }
         ImageView mic = root.findViewById(R.id.agent_dock_mic_icon);
         if (mic != null) mic.setColorFilter(DOCK_ACCENT);
@@ -464,256 +432,109 @@ final class AgentLauncherOverlay {
         if (textLabel != null) textLabel.setTextColor(fgColor);
         View divider = root.findViewById(R.id.agent_dock_divider);
         if (divider != null) divider.setBackgroundColor(dividerColor);
+        ensureGradientField(context, night);
+    }
+
+    // ------------------------------------------------------------------ fixed diffuse gradient field
+
+    private static void ensureGradientField(Context context, boolean night) {
+        if (screenW <= 0 || screenH <= 0) refreshScreenMetrics(context);
+        int fw = 128;
+        int fh = Math.max(32, Math.round(fw * (screenH / (float) Math.max(1, screenW))));
+        if (gradientField != null && gradientFieldW == fw && gradientFieldH == fh
+                && gradientFieldNight == night) {
+            return;
+        }
+        if (gradientField != null) {
+            try {
+                gradientField.recycle();
+            } catch (Throwable ignored) {
+            }
+            gradientField = null;
+        }
+        gradientField = buildDiffuseGradientField(fw, fh, night);
+        gradientFieldW = fw;
+        gradientFieldH = fh;
+        gradientFieldNight = night;
     }
 
     /**
-     * Full-frame-rate GPU backdrop blur behind the dock window when the device
-     * supports cross-window blur. On devices like this Nothing phone
-     * (ro.surface_flinger.supports_background_blur=0) it is unavailable, so the
-     * manual Gaussian sampler runs instead.
+     * Paints a full-screen diffuse mesh gradient (soft color blobs over a
+     * neutral base) and blurs the whole field with a true separable Gaussian
+     * kernel. The result is cached and only rebuilt for theme/orientation.
      */
-    private static void applyDockWindowEffects(WindowManager.LayoutParams params) {
-        if (params == null || service == null || Build.VERSION.SDK_INT < 31) return;
-        try {
-            if (manualBlurMode) {
-                params.flags &= ~WindowManager.LayoutParams.FLAG_BLUR_BEHIND;
-                params.setBlurBehindRadius(0);
-            } else {
-                params.flags |= WindowManager.LayoutParams.FLAG_BLUR_BEHIND;
-                params.setBlurBehindRadius(dp(service, DOCK_BLUR_RADIUS_DP));
-            }
-        } catch (Throwable error) {
-            Log.w(TAG, "Unable to configure dock backdrop blur", error);
+    private static Bitmap buildDiffuseGradientField(int w, int h, boolean night) {
+        int base;
+        int[] colors;
+        float[][] blobs; // {cx, cy, radius, strength}
+        if (night) {
+            base = 0xFF1B1D22;
+            colors = new int[]{0xFF2C4C7E, 0xFF1E5A4C, 0xFF503A7A, 0xFF6B3B2A, 0xFF2D425F};
+            blobs = new float[][]{
+                    {0.12f, 0.10f, 0.50f, 0.95f},
+                    {0.90f, 0.16f, 0.46f, 0.85f},
+                    {0.22f, 0.88f, 0.48f, 0.85f},
+                    {0.86f, 0.86f, 0.44f, 0.78f},
+                    {0.54f, 0.48f, 0.60f, 0.55f}
+            };
+        } else {
+            base = 0xFFF5F7FA;
+            colors = new int[]{0xFFC9DEFF, 0xFFCDEDDD, 0xFFE3D3F7, 0xFFFFD7C9, 0xFFD6E8FF};
+            blobs = new float[][]{
+                    {0.12f, 0.10f, 0.50f, 0.95f},
+                    {0.90f, 0.16f, 0.46f, 0.85f},
+                    {0.22f, 0.88f, 0.48f, 0.85f},
+                    {0.86f, 0.86f, 0.44f, 0.80f},
+                    {0.54f, 0.48f, 0.60f, 0.55f}
+            };
         }
-    }
-
-    private static void show() {
-        if (service == null || wm == null || added || isLocked(service)) return;
-        if (LiveAgentSession.isSessionActive()) return;
-        if (dock == null) dock = buildDock(service);
-        if (dock == null) return;
-        refreshScreenMetrics(service);
-        int[] frame = computeFixedFrame(service);
-        widthPx = frame[0];
-        heightPx = frame[1];
-        applyDockLayoutOrientation(dock);
-        applyDockTheme(dock, service);
-        WindowManager.LayoutParams params = new WindowManager.LayoutParams(
-                widthPx,
-                heightPx,
-                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                        | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
-                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-                PixelFormat.TRANSLUCENT);
-        applyDockWindowEffects(params);
-        params.gravity = Gravity.TOP | Gravity.START;
-        params.x = frame[2];
-        params.y = frame[3];
-        params.layoutInDisplayCutoutMode = WindowManager.LayoutParams
-                .LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
-        params.setFitInsetsTypes(0);
-        params.setFitInsetsSides(0);
-        lp = params;
-        try {
-            wm.addView(dock, params);
-            added = true;
-            if (manualBlurMode) startDockSampling();
-        } catch (Exception error) {
-            Log.w(TAG, "Unable to show agent dock", error);
-            added = false;
+        float baseR = (base >> 16) & 0xff;
+        float baseG = (base >> 8) & 0xff;
+        float baseB = base & 0xff;
+        float aspect = w / (float) Math.max(1, h);
+        float[] blobR = new float[blobs.length];
+        float[] blobG = new float[blobs.length];
+        float[] blobB = new float[blobs.length];
+        for (int i = 0; i < blobs.length; i++) {
+            blobR[i] = (colors[i] >> 16) & 0xff;
+            blobG[i] = (colors[i] >> 8) & 0xff;
+            blobB[i] = colors[i] & 0xff;
         }
-    }
-
-    private static void hide() {
-        stopDockSampling();
-        if (!added) return;
-        try {
-            if (wm != null && dock != null) wm.removeView(dock);
-        } catch (Exception ignored) {
-        }
-        added = false;
-    }
-
-    private static View buildDock(Context context) {
-        try {
-            View root = LayoutInflater.from(context).inflate(R.layout.agent_launcher_dock, null);
-            blurView = root.findViewById(R.id.agent_dock_blur);
-            tintView = root.findViewById(R.id.agent_dock_tint);
-            root.setClickable(true);
-            root.setOnClickListener(v -> {
-            });
-            View voice = root.findViewById(R.id.agent_dock_voice);
-            if (voice != null) {
-                voice.setOnClickListener(v -> {
-                    v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
-                    openVoiceConversation();
-                });
-            }
-            View text = root.findViewById(R.id.agent_dock_text);
-            if (text != null) {
-                text.setOnClickListener(v -> {
-                    v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
-                    openTextConversation();
-                });
-            }
-            return root;
-        } catch (Exception error) {
-            Log.w(TAG, "Unable to inflate agent dock", error);
-            return null;
-        }
-    }
-
-    private static void openVoiceConversation() {
-        if (service == null) return;
-        hide();
-        AgentOverlayActivity.openVoice(service);
-    }
-
-    private static void openTextConversation() {
-        if (service == null) return;
-        hide();
-        AgentOverlayActivity.open(service);
-    }
-
-    // ------------------------------------------------------------------ manual Gaussian fallback
-
-    private static void startDockSampling() {
-        if (!manualBlurMode || !added || service == null) return;
-        sampleGeneration++;
-        samplingActive = true;
-        sampleInFlight = false;
-        main.removeCallbacks(sampleRunnable);
-        main.postDelayed(sampleRunnable, 0L);
-    }
-
-    private static void stopDockSampling() {
-        samplingActive = false;
-        sampleInFlight = false;
-        sampleGeneration++;
-        blurGeneration++;
-        main.removeCallbacks(sampleRunnable);
-        if (blurView != null) blurView.setImageDrawable(null);
-        if (currentBlur != null) {
-            try {
-                currentBlur.recycle();
-            } catch (Throwable ignored) {
-            }
-            currentBlur = null;
-        }
-    }
-
-    private static void startSample() {
-        if (!manualBlurMode || !samplingActive || !added || sampleInFlight) return;
-        final CreamAccessibilityService svc = CreamAccessibilityService.get();
-        if (svc == null) {
-            main.removeCallbacks(sampleRunnable);
-            if (samplingActive && added) main.postDelayed(sampleRunnable, 600L);
-            return;
-        }
-        sampleInFlight = true;
-        final long generation = ++blurGeneration;
-        final long capGeneration = sampleGeneration;
-        final int dockX = lp != null ? lp.x : 0;
-        final int dockY = lp != null ? lp.y : 0;
-        final int targetW = widthPx > 0 ? widthPx : dp(service, DOCK_SHORT_DP);
-        final int targetH = heightPx > 0 ? heightPx : dp(service, DOCK_LONG_DP);
-        final int logicalW = Math.max(1, screenW);
-        final int logicalH = Math.max(1, screenH);
-        try {
-            blurExecutor.execute(() -> {
-                Bitmap shot = null;
-                Bitmap result = null;
-                try {
-                    shot = svc.screenshotTarget(2400);
-                    if (shot != null) {
-                        result = diffuseFullScreenSample(shot, dockX, dockY,
-                                targetW, targetH, logicalW, logicalH);
-                    }
-                } catch (Throwable error) {
-                    Log.w(TAG, "Dock diffuse Gaussian sample failed", error);
-                } finally {
-                    if (shot != null) {
-                        try {
-                            shot.recycle();
-                        } catch (Throwable ignored) {
-                        }
-                    }
-                }
-                final Bitmap blurred = result;
-                main.post(() -> {
-                    if (!manualBlurMode || !samplingActive || !added
-                            || capGeneration != sampleGeneration
-                            || generation != blurGeneration) {
-                        if (blurred != null) {
-                            try {
-                                blurred.recycle();
-                            } catch (Throwable ignored) {
-                            }
-                        }
-                        return;
-                    }
-                    sampleInFlight = false;
-                    applyBlurredSample(blurred);
-                    if (manualBlurMode && samplingActive && added) {
-                        main.removeCallbacks(sampleRunnable);
-                        main.postDelayed(sampleRunnable, BLUR_SAMPLE_INTERVAL_MS);
-                    }
-                });
-            });
-        } catch (Throwable error) {
-            sampleInFlight = false;
-            Log.w(TAG, "Unable to schedule dock backdrop sample", error);
-            if (samplingActive && added) main.postDelayed(sampleRunnable, 700L);
-        }
-    }
-
-    private static void applyBlurredSample(Bitmap blurred) {
-        if (blurred == null) return;
-        if (blurView == null) {
-            try {
-                blurred.recycle();
-            } catch (Throwable ignored) {
-            }
-            return;
-        }
-        Bitmap previous = currentBlur;
-        currentBlur = blurred;
-        blurView.setImageBitmap(blurred);
-        if (previous != null && previous != blurred) {
-            try {
-                previous.recycle();
-            } catch (Throwable ignored) {
-            }
-        }
-    }
-
-    /**
-     * Builds a full-screen diffuse gradient from the latest screenshot (massive
-     * downscale), Gaussian-blurs the whole diffuse field, then samples the
-     * region corresponding to the dock's current screen position and scales it
-     * up to the dock size.
-     */
-    private static Bitmap diffuseFullScreenSample(Bitmap shot, int dockX, int dockY,
-                                                  int targetW, int targetH,
-                                                  int logicalW, int logicalH) {
-        int sw = shot.getWidth();
-        int sh = shot.getHeight();
-        if (sw <= 0 || sh <= 0 || targetW <= 0 || targetH <= 0) return null;
-        // Full-screen diffuse gradient: shrink the whole screen to a tiny field.
-        int smallW = 120;
-        float down = Math.min(1f, smallW / (float) Math.max(1, sw));
-        int w = Math.max(8, Math.round(sw * down));
-        int h = Math.max(8, Math.round(sh * down));
-        Bitmap small = Bitmap.createScaledBitmap(shot, w, h, true);
         int[] pixels = new int[w * h];
-        small.getPixels(pixels, 0, w, 0, 0, w, h);
-        try {
-            small.recycle();
-        } catch (Throwable ignored) {
+        for (int y = 0; y < h; y++) {
+            float v = (y + 0.5f) / h;
+            for (int x = 0; x < w; x++) {
+                float u = (x + 0.5f) / w;
+                float total = 0.55f;
+                float r = baseR * 0.55f;
+                float g = baseG * 0.55f;
+                float b = baseB * 0.55f;
+                for (int i = 0; i < blobs.length; i++) {
+                    float dx = (u - blobs[i][0]) * aspect;
+                    float dy = v - blobs[i][1];
+                    float radius = blobs[i][2];
+                    float dist2 = dx * dx + dy * dy;
+                    float weight = (float) Math.exp(-dist2 / (2f * radius * radius))
+                            * blobs[i][3];
+                    total += weight;
+                    r += blobR[i] * weight;
+                    g += blobG[i] * weight;
+                    b += blobB[i] * weight;
+                }
+                pixels[y * w + x] = 0xff000000
+                        | (clampByte(r / total) << 16)
+                        | (clampByte(g / total) << 8)
+                        | clampByte(b / total);
+            }
         }
-        // Gaussian-blur the whole-screen diffuse field.
-        int radius = Math.max(4, Math.min(14, Math.round(Math.min(w, h) * 0.06f)));
+        int radius = Math.max(6, Math.min(18, Math.round(Math.min(w, h) * 0.14f)));
+        int[] blurred = gaussianBlurPixels(pixels, w, h, radius);
+        Bitmap field = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        field.setPixels(blurred, 0, w, 0, 0, w, h);
+        return field;
+    }
+
+    private static int[] gaussianBlurPixels(int[] src, int w, int h, int radius) {
         float sigma = Math.max(2f, radius / 2f);
         int klen = radius * 2 + 1;
         float[] kernel = new float[klen];
@@ -735,7 +556,7 @@ final class AgentLauncherOverlay {
                     if (sx < 0) sx = 0;
                     else if (sx >= w) sx = w - 1;
                     float weight = kernel[k + radius];
-                    int color = pixels[row + sx];
+                    int color = src[row + sx];
                     r += ((color >> 16) & 0xff) * weight;
                     g += ((color >> 8) & 0xff) * weight;
                     b += (color & 0xff) * weight;
@@ -759,32 +580,194 @@ final class AgentLauncherOverlay {
                 out[y * w + x] = 0xff000000 | (clampByte(r) << 16) | (clampByte(g) << 8) | clampByte(b);
             }
         }
-        // Sample the full-screen blurred field at the dock's corresponding region.
-        float fx = w / (float) Math.max(1, logicalW);
-        float fy = h / (float) Math.max(1, logicalH);
-        int cropW = Math.max(2, Math.round(targetW * fx));
-        int cropH = Math.max(2, Math.round(targetH * fy));
-        int cx = clamp(Math.round(dockX * fx), 0, Math.max(0, w - cropW));
-        int cy = clamp(Math.round(dockY * fy), 0, Math.max(0, h - cropH));
-        cropW = Math.min(cropW, w - cx);
-        cropH = Math.min(cropH, h - cy);
-        int[] region = new int[cropW * cropH];
-        for (int y = 0; y < cropH; y++) {
-            System.arraycopy(out, (cy + y) * w + cx, region, y * cropW, cropW);
+        return out;
+    }
+
+    /** Samples the dock's current screen region from the pre-blurred full-screen gradient picture. */
+    private static void updateDockBackgroundSample() {
+        if (gradientField == null || gradientField.isRecycled() || blurView == null
+                || lp == null || widthPx <= 0 || heightPx <= 0 || screenW <= 0 || screenH <= 0) {
+            return;
         }
-        Bitmap regionBitmap = Bitmap.createBitmap(cropW, cropH, Bitmap.Config.ARGB_8888);
-        regionBitmap.setPixels(region, 0, cropW, 0, 0, cropW, cropH);
-        Bitmap scaled = Bitmap.createScaledBitmap(regionBitmap, targetW, targetH, true);
         try {
-            regionBitmap.recycle();
-        } catch (Throwable ignored) {
+            if (dockBackgroundBitmap == null || dockBackgroundBitmap.isRecycled()
+                    || dockBackgroundBitmap.getWidth() != widthPx
+                    || dockBackgroundBitmap.getHeight() != heightPx) {
+                if (dockBackgroundBitmap != null) {
+                    try {
+                        dockBackgroundBitmap.recycle();
+                    } catch (Throwable ignored) {
+                    }
+                }
+                dockBackgroundBitmap = Bitmap.createBitmap(widthPx, heightPx,
+                        Bitmap.Config.ARGB_8888);
+                dockBackgroundCanvas = new Canvas(dockBackgroundBitmap);
+                samplePaint = new Paint(Paint.FILTER_BITMAP_FLAG | Paint.DITHER_FLAG);
+                blurView.setImageBitmap(dockBackgroundBitmap);
+            }
+            int fw = gradientField.getWidth();
+            int fh = gradientField.getHeight();
+            float fx = fw / (float) screenW;
+            float fy = fh / (float) screenH;
+            int left = clamp(Math.round(lp.x * fx), 0, Math.max(0, fw - 1));
+            int top = clamp(Math.round(lp.y * fy), 0, Math.max(0, fh - 1));
+            int right = clamp(Math.round((lp.x + widthPx) * fx), left + 1, fw);
+            int bottom = clamp(Math.round((lp.y + heightPx) * fy), top + 1, fh);
+            sampleSrc.set(left, top, right, bottom);
+            sampleDst.set(0, 0, widthPx, heightPx);
+            dockBackgroundCanvas.drawBitmap(gradientField, sampleSrc, sampleDst, samplePaint);
+            blurView.invalidate();
+        } catch (Throwable error) {
+            Log.w(TAG, "Unable to sample dock diffuse background", error);
         }
-        return scaled;
+    }
+
+    // ------------------------------------------------------------------ window lifecycle / drag
+
+    private static void show() {
+        if (service == null || wm == null || added || isLocked(service)) return;
+        if (LiveAgentSession.isSessionActive()) return;
+        if (dock == null) dock = buildDock(service);
+        if (dock == null) return;
+        refreshScreenMetrics(service);
+        int[] frame = computeDockFrame(service);
+        widthPx = frame[0];
+        heightPx = frame[1];
+        applyDockLayoutOrientation(dock);
+        applyDockTheme(dock, service);
+        WindowManager.LayoutParams params = new WindowManager.LayoutParams(
+                widthPx,
+                heightPx,
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT);
+        params.gravity = Gravity.TOP | Gravity.START;
+        params.x = frame[2];
+        params.y = frame[3];
+        params.layoutInDisplayCutoutMode = WindowManager.LayoutParams
+                .LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
+        params.setFitInsetsTypes(0);
+        params.setFitInsetsSides(0);
+        lp = params;
+        updateDockBackgroundSample();
+        try {
+            wm.addView(dock, params);
+            added = true;
+        } catch (Exception error) {
+            Log.w(TAG, "Unable to show agent dock", error);
+            added = false;
+        }
+    }
+
+    private static void hide() {
+        if (!added) return;
+        try {
+            if (wm != null && dock != null) wm.removeView(dock);
+        } catch (Exception ignored) {
+        }
+        added = false;
+    }
+
+    private static View buildDock(Context context) {
+        try {
+            View root = LayoutInflater.from(context).inflate(R.layout.agent_launcher_dock, null);
+            blurView = root.findViewById(R.id.agent_dock_blur);
+            root.setClickable(true);
+            attachDockTouch(root, 0);
+            View voice = root.findViewById(R.id.agent_dock_voice);
+            if (voice != null) attachDockTouch(voice, 1);
+            View text = root.findViewById(R.id.agent_dock_text);
+            if (text != null) attachDockTouch(text, 2);
+            return root;
+        } catch (Exception error) {
+            Log.w(TAG, "Unable to inflate agent dock", error);
+            return null;
+        }
+    }
+
+    private static void attachDockTouch(View view, final int action) {
+        if (view == null) return;
+        view.setOnTouchListener((v, event) -> {
+            if (lp == null || wm == null) return false;
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    downRawX = event.getRawX();
+                    downRawY = event.getRawY();
+                    startX = lp.x;
+                    startY = lp.y;
+                    dragging = false;
+                    v.setAlpha(0.82f);
+                    return true;
+                case MotionEvent.ACTION_MOVE: {
+                    float dx = event.getRawX() - downRawX;
+                    float dy = event.getRawY() - downRawY;
+                    if (!dragging && (Math.abs(dx) > touchSlop || Math.abs(dy) > touchSlop)) {
+                        dragging = true;
+                    }
+                    if (dragging) {
+                        lp.x = clamp(startX + Math.round(dx), 0, Math.max(0, screenW - widthPx));
+                        lp.y = clamp(startY + Math.round(dy), 0, Math.max(0, screenH - heightPx));
+                        try {
+                            wm.updateViewLayout(dock, lp);
+                        } catch (Exception ignored) {
+                        }
+                        updateDockBackgroundSample();
+                    }
+                    return true;
+                }
+                case MotionEvent.ACTION_UP:
+                    v.setAlpha(1f);
+                    if (dragging) {
+                        dragging = false;
+                        lp.x = clamp(lp.x, 0, Math.max(0, screenW - widthPx));
+                        lp.y = clamp(lp.y, 0, Math.max(0, screenH - heightPx));
+                        try {
+                            wm.updateViewLayout(dock, lp);
+                        } catch (Exception ignored) {
+                        }
+                        saveCustomDockPosition();
+                        updateDockBackgroundSample();
+                    } else {
+                        v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+                        if (action == 1) openVoiceConversation();
+                        else if (action == 2) openTextConversation();
+                    }
+                    return true;
+                case MotionEvent.ACTION_CANCEL:
+                    v.setAlpha(1f);
+                    if (dragging) {
+                        dragging = false;
+                        saveCustomDockPosition();
+                        updateDockBackgroundSample();
+                    }
+                    return true;
+                default:
+                    return true;
+            }
+        });
+    }
+
+    private static void openVoiceConversation() {
+        if (service == null) return;
+        hide();
+        AgentOverlayActivity.openVoice(service);
+    }
+
+    private static void openTextConversation() {
+        if (service == null) return;
+        hide();
+        AgentOverlayActivity.open(service);
     }
 
     private static int clampByte(float value) {
         int v = Math.round(value);
         return v < 0 ? 0 : (v > 255 ? 255 : v);
+    }
+
+    private static float clampFloat(float value, float min, float max) {
+        return Math.max(min, Math.min(max, value));
     }
 
     private static int clamp(int value, int min, int max) {
