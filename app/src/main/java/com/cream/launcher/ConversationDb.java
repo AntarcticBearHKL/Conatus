@@ -389,13 +389,15 @@ final class ConversationDb extends SQLiteOpenHelper {
     JSONArray events(String conversationId, int afterSeq) {
         JSONArray out = new JSONArray();
         if (conversationId == null || conversationId.isEmpty()) return out;
-        try (Cursor cursor = getReadableDatabase().query("events", new String[]{"seq", "payload"},
+        try (Cursor cursor = getReadableDatabase().query("events",
+                new String[]{"seq", "payload", "created_at"},
                 "conversation_id=? AND seq>?", new String[]{conversationId, String.valueOf(afterSeq)},
                 null, null, "seq ASC")) {
             while (cursor.moveToNext()) {
                 try {
                     JSONObject event = new JSONObject(cursor.getString(1));
                     event.put("_seq", cursor.getInt(0));
+                    event.put("_time", cursor.getLong(2));
                     out.put(event);
                 } catch (Exception ignored) {
                 }

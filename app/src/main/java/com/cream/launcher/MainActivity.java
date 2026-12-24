@@ -298,11 +298,13 @@ public class MainActivity extends Activity implements LifecycleOwner {
         public void onOpened() {
             refreshDrawerChats();
             if (agendaHome != null) agendaHome.requestBackdropCapture();
+            AgentLauncherOverlay.setHomeDrawerOpen(true);
             updateSystemGestureExclusion();
         }
 
         @Override
         public void onClosed() {
+            AgentLauncherOverlay.setHomeDrawerOpen(false);
             updateSystemGestureExclusion();
         }
 
@@ -1640,15 +1642,19 @@ public class MainActivity extends Activity implements LifecycleOwner {
     private void refreshDrawerChats() {
         if (homeDrawer == null) return;
         List<HomeDrawer.ChatItem> items = new ArrayList<>();
-        for (int i = tasks.size() - 1; i >= 0; i--) {
-            AgentTask task = tasks.get(i);
-            if (task == null || task.controller == null) continue;
+        List<AgentTask> ordered = new ArrayList<>();
+        for (AgentTask task : tasks) {
+            if (task != null && task.controller != null) ordered.add(task);
+        }
+        ordered.sort((a, b) -> Long.compare(b.updatedAt, a.updatedAt));
+        for (AgentTask task : ordered) {
             String preview = task.excerpt == null ? "" : task.excerpt.trim();
             if (preview.isEmpty() && task.markdown != null) {
                 preview = task.markdown.trim();
             }
             if (!preview.isEmpty()) preview = RichText.excerpt(preview, 180);
-            items.add(new HomeDrawer.ChatItem(task.taskId, task.title, preview));
+            items.add(new HomeDrawer.ChatItem(task.taskId, task.title, preview,
+                    task.updatedAt > 0L ? task.updatedAt : task.createdAt));
         }
         homeDrawer.setChats(items);
     }

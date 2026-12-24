@@ -26,11 +26,11 @@ Nothing Phone (4b) 上的 Agent-native 桌面。
   - 首次进入 / 今天上方的行还没稳定时自动锚定在今天表头；用户手动上滑查看历史后不会被后台刷新拉回，30 秒静置后才回到今天
   - 顶部磨砂模糊带在未吸顶时显示：状态栏可见，模糊带越向下越透明，没有硬边；全屏页面隐藏状态栏
   - 底部磨砂抽屉 peek（`HomeDrawer`，不再有橙色语音 mic）
-    - 收起状态的 peek 上直接显示抽屉头部：左侧「聊天列表」标题 + 暖色数量徽标，右侧四个快捷图标（proactive / ragmem / 设置 / archive），中间不再叠放 mic；聊天列表本体只在抽屉上滑展开时淡入
+    - 收起状态的 peek 上直接显示新头部：左侧「聊天列表」标题 + 暖色数量徽标，右侧「最近 HH:mm」；下方四个等高马卡龙快捷入口（主动 / 记忆 / 设置 / 归档，各带图标与文字）
     - 在 peek 上向上滑动一定距离（48dp）或轻点即可自动展开「聊天列表」抽屉；从抽屉任意位置下滑一定距离（48dp）自动关闭（列表先滚回顶部），顶部把手 / 标题区域、点遮罩或返回键也能关闭
-    - 抽屉顶部为 30dp 圆角，上方的浅灰阴影随圆角轮廓贴合
-    - 抽屉内容为聊天列表（原 history 页的会话记录）：每行只有标题 + 最多两行内容预览，没有编号圆圈、时间、状态标签或删除线；点击一行打开对应对话
-    - 抽屉标题行右侧有四个右对齐图标按钮：proactive（主动偏好设置）、ragmem（RAG 记忆）、设置（内含「LLM Provider」「AR Provider」「Live Provider」三个独立配置入口）、archive（报告 / 通知归档页）
+    - 抽屉顶部为 24dp 圆角，上方的浅灰阴影随圆角轮廓贴合
+    - 抽屉内容按日期分组并沿用首页时间流语言：左侧大号日期数字（今天珊瑚色、往日灰色）+ 周几 + 段数，右侧是圆角 16dp 的会话卡片；卡片按内容匹配首页马卡龙配色（待办绿、屏幕蓝、整理桃、账目黄、普通奶油纸色），顶部有带小图标的类型 chip（如「待办 · 文字」「屏幕 · 语音」）与 HH:mm 时间，下面是 16sp 粗体标题与最多两行 12.5sp 预览；点击任一卡片打开对应对话
+    - 抽屉展开时全局悬浮工具条自动让位隐藏，关闭抽屉且回到首页时再出现
     - **Provider 设置**：整套实现与 UI 原样移植自哔哔姬手机端（`ProviderSettingsActivity` + 本地 `ProviderServer` + `ProviderStore` + `ProviderEngine` + `ProviderClient`，WebView 加载 `assets/provider/index.html` 与 `catalog-data.js`）。支持提供商卡片、模型开关/刷新、添加提供商、连接测试、Debug 直连对话与模型发现；状态通过 `/api/state` 持久化到 `bibiagent_provider_v1` 偏好设置。三套配置分开存储：**LLM Provider**（`state_json`，普通对话 / 工具 / 视觉 / 推理；例如 OpenCode Go 的 DeepSeek V4.1 Flash，首次打开时把原有 `agent_api_key` 作为 legacy AI 导入）与 **AR Provider**（`ar_state_json`，用于悬浮工具条语音与快捷对话语音转写，例如 OpenCode Go 的 MiMo-V2.6-Flash，独立配置、不继承旧 key）以及 **Live Provider**（`live_state_json`，专供悬浮窗 Live 的 Gemini 文本/语音/屏幕理解模型，默认 Google AI Studio 的 Gemini Helium，界面标题为 Live Provider（本地 VAD · Gemini 文本/工具））
     - **AR Provider 音频测试**：AR Provider 的界面与 LLM Provider 相同（标题显示 AR Provider（语音识别 · 需支持音频输入）），但所有连接测试都会额外执行「音频输入」步骤：向当前模型发送 1 秒 16kHz WAV 的 `input_audio`，能正常接受则通过；模型不支持音频（如 HKL 的 deepseek）时该步骤失败并提示「音频输入测试失败 / 当前模型不支持音频输入」，添加提供商时不能通过测试保存
     - **全局模型调用**：Agent 对话（`AgentRun` / `AgentChatController`）、通知分析（`NotificationAnalyzer`）、照片分析（`PhotoAnalyzer`）、主动层规划（`ProactiveEngine`）读取 `ProviderStore` 的 LLM Provider 启用项；悬浮工具条语音 / 快捷对话语音（`VoiceInput`）读取 AR Provider 启用项，均经 `ProviderClient` 调用，不再使用写死的 OpenCode Go endpoint / `agent_api_key` / `mimo-v2.6-flash`。未配置可用 AR Provider 时按住语音只提示「未配置 AR Provider，请先在 设置 → AR Provider 中配置」，不录音。悬浮窗 Live 通过 `LiveAgentConfig` 只读取 **Live Provider**（`live_state_json`），与普通 LLM / AR 完全隔离
@@ -45,7 +45,8 @@ Skydive 实时接管暂缓后，前台互动改为对话形式：长按悬浮工
 - **输入可选语音或文字**：长按悬浮工具条语音键直接录音，松开发送后由 `VoiceInput` 转写并打开快捷对话卡片（`AgentOverlayActivity.openWithText`，转写文字自动作为首条消息发送）；工具条语音键拖入弧面选择「发文字」则打开卡片并弹出键盘。卡片输入栏也提供麦克风按钮，可随时语音或直接键盘输入；长按语音键本身也支持在弧面内按住拖出「发文字」或拖出弧面「取消」。语音采用一次性 `VoiceInput` 录音（最长 60 秒）→ **AR Provider（MiMo-V2.6-Flash）** 转写为文字消息，不做常驻监听、不做实时双工；文字消息走普通输入框发送。
 - **每轮默认附带前台截图 + UI 树**：`AgentChatController.setScreenContextEnabled(true)`（仅快捷对话开启）会在每条用户消息发送前抓取当前前台窗口的 UI 树（`snapshot(140)`，含 eid/坐标）和一张当前屏幕截图（JPEG，长边 ≤1280px），把 UI 树文本与截图作为同一条用户消息的上下文发给 **LLM Provider（DeepSeek V4.1 Flash）**；对话气泡只显示用户原文。模型可直接使用附带的 eid 调用 `tap_element` / `type_text` / `scroll` / `press_key` 等现有屏幕工具，界面变化后再调用 `observe_screen` / `capture_screenshot` 刷新，其余任务可继续使用现有 Agent 工具。
 - **穿透自身的快捷对话层**：`CreamAccessibilityService` 通过视图 id `:id/agent_overlay_root` 识别并跳过透明的 `AgentOverlayActivity` 窗口，在快捷对话浮层打开时仍取下层真实 App 窗口的截图与无障碍树（若下层是首页则取 MainActivity 窗口），不会把对话卡片或键盘当成目标屏幕。
-- **快捷对话卡片**：沿用 `AgentOverlayActivity` / `AgentChatController` 的圆角悬浮卡片；输入栏为 `ASK + 文本输入 + 麦克风 + SEND`，录音时麦克风变强调色并提示「正在收音，再点麦克风结束」，转写中提示「正在转写…」；转写完成后自动作为用户消息发送。
+- **快捷对话卡片**：沿用 `AgentOverlayActivity` / `AgentChatController` 的新版圆角悬浮卡片（20dp 圆角，奶油渐变底 + 幽灵日期）；输入栏为圆角 21dp 输入胶囊「给棱跃发消息… + 圆形麦克风 + 珊瑚色圆形发送箭头」，右上角显示「已保存」状态胶囊；录音时麦克风变强调色并提示「正在收音，再点麦克风结束」，转写中提示「正在转写…」；转写完成后自动作为用户消息发送。
+- **AI 对话页（时间流）**：`agent_page.xml` + `AgentChatController` + `AgentSurfaceRenderer` 重做为与首页一致的奶油纸感时间流：顶部为圆形返回按钮、标题 + 「MM.dd 周X · 与棱跃的对话」副标题、幽灵日期水印与绿色「已保存」胶囊（工作中切换为「停止」）；正文顶部为「今天 · M 月 d 日」分隔线；用户消息为右对齐暖桃色气泡（`你 · HH:mm`，16dp 圆角），棱跃回复为左对齐奶油纸卡片（`✦ 棱跃 · HH:mm`，16dp 圆角）；请求 / 工具调用 / 工具结果 / 思考默认收进单行「处理过程 · N 步」圆角折叠条，点开后才显示内部细项；内联回复 surface 改为 14.2sp 纸感正文，待办清单 surface 直接复用首页绿色 TODO 卡片样式（14dp 圆圈、绿色 chip、进度计数、底部「共 N 项」）；底部操作栏改为「工具夹」小胶囊 + 右侧「结束对话 · 清空」，输入区为奶油纸感圆角输入胶囊 + 圆形发送按钮；`ConversationDb.events` 附带 `_time` 供消息标签显示真实时间。
 - **首页聊天抽屉**：`HomeDrawer` 底部不再绘制橙色 mic，也不再由悬浮工具条语音键拖拽打开；关闭状态只保留毛玻璃 peek 与聊天列表标题/快捷入口，抽屉由自身 peek/标题区域的上滑或点击展开。
 - **悬浮工具条**：`AgentLauncherOverlay` 只保留「语音」「隐藏」两个无文字图标键（竖屏 68×128dp，横屏 128×68dp），上方科技感声纹图标 `ic_voice_tech`，下方隐藏眼睛 `ic_hide`。**可按住任意按键拖动**，松手吸附到最近的物理长边，记录物理长边与沿边比例；默认（从未拖动）在自然竖屏右侧物理长边中点；旋转时物理位置保持不动，仅自动切换横竖布局与图标方向（各自保持物理半区）。8dp 小圆角、无 elevation/阴影、无背景采样；背景只是 50% 不透明度的中性纯色（浅色纯白 `#80FFFFFF` / 深色近黑 `#80141414`，无暖黄调），图标按系统深浅色切换。长按语音约 260ms 弹出旧版半透明半圆录音层（`AgentVoiceHoldOverlay` + `VoiceArcView`：全屏淡化、上方浅橙大弧面、底部提示「发送语音」/「发文字」/「取消」），松手按区域发送语音、打开文字输入或取消；点「隐藏」只在当前 App/窗口暂时隐藏悬浮条，切换到其他 App/窗口后自动重新出现；打开快捷对话时隐藏工具条，关闭对话后重新出现。
 

@@ -4,7 +4,6 @@ import android.animation.Animator;
 import android.animation.AnimatorListenerAdapter;
 import android.animation.ValueAnimator;
 import android.content.Context;
-import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
@@ -37,7 +36,9 @@ import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
 import java.util.ArrayList;
+import java.util.Calendar;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * The frosted bottom dock and its chat-list drawer. Closed, only the frosted
@@ -73,23 +74,89 @@ final class HomeDrawer extends FrameLayout {
         final String taskId;
         final String title;
         final String preview;
+        final long updatedAt;
+        final String variant;
+        final String chip;
 
-        ChatItem(String taskId, String title, String preview) {
+        ChatItem(String taskId, String title, String preview, long updatedAt) {
             this.taskId = taskId == null ? "" : taskId;
             this.title = title == null ? "" : title;
             this.preview = preview == null ? "" : preview;
+            this.updatedAt = updatedAt > 0L ? updatedAt : System.currentTimeMillis();
+            String hay = (this.title + " " + this.preview).toLowerCase(Locale.ROOT);
+            String v = "paper";
+            boolean topicFound = true;
+            if (containsAny(hay, "待办", "todo", "清单", "提醒", "日程", "会议", "任务")) {
+                v = "todo";
+            } else if (containsAny(hay, "页面", "屏幕", "截图", "视频", "通知", "显示", "这个", "页面在")) {
+                v = "note";
+            } else if (containsAny(hay, "花", "账", "支出", "消费", "收入", "钱", "价格", "付款", "买")) {
+                v = "event";
+            } else if (containsAny(hay, "报告", "分析", "总结", "回复", "整理", "会议记录", "写")) {
+                v = "report";
+            } else {
+                topicFound = false;
+                String[] fallback = {"todo", "note", "report", "event"};
+                v = fallback[(this.title + this.preview).hashCode() & 3];
+            }
+            this.variant = v;
+            String source;
+            if (containsAny(hay, "语音", "实时", "录音", "麦克风")) {
+                source = "语音";
+            } else if (containsAny(hay, "屏幕", "截图", "页面", "视频", "显示")) {
+                source = "屏幕";
+            } else {
+                source = "文字";
+            }
+            String topic = null;
+            if (topicFound) {
+                if ("todo".equals(v)) topic = "待办";
+                else if ("note".equals(v)) topic = "屏幕";
+                else if ("event".equals(v)) topic = "账目";
+                else if ("report".equals(v)) topic = "整理";
+            }
+            this.chip = topic == null || topic.equals(source) ? source : topic + " · " + source;
+        }
+
+        private static boolean containsAny(String hay, String... keys) {
+            for (String key : keys) {
+                if (hay.contains(key)) return true;
+            }
+            return false;
         }
     }
 
-    private static final int COLOR_INK = 0xFF1C1816;
-    private static final int COLOR_INK_SOFT = 0xFF6E6458;
-    private static final int COLOR_MUTED = 0xFF8A7E70;
+    private static final int COLOR_INK = 0xFF211B14;
+    private static final int COLOR_INK_SOFT = 0xFF655A4E;
+    private static final int COLOR_MUTED = 0xFF9C8E7D;
     private static final int COLOR_WARM = 0xFFF3E2CC;
     private static final int COLOR_TINT = 0x80FFFDF8;
-    private static final int COLOR_MIC = 0xFFD95F3D;
     private static final int COLOR_WHITE = 0xFFFFFFFF;
+    private static final int COLOR_DATE_CORAL = 0xFFF58D86;
+    private static final int COLOR_DATE_MUTED = 0xFFC3B7A8;
+    private static final int COLOR_TODO = 0xFF56774A;
+    private static final int COLOR_TODO_BG = 0xFFF3F8EE;
+    private static final int COLOR_TODO_LINE = 0xFFDCE9D2;
+    private static final int COLOR_TODO_BADGE = 0xFFE8F1E1;
+    private static final int COLOR_NOTE = 0xFF526B8A;
+    private static final int COLOR_NOTE_BG = 0xFFF4F7FA;
+    private static final int COLOR_NOTE_LINE = 0xFFDFE7F0;
+    private static final int COLOR_NOTE_BADGE = 0xFFE6EDF5;
+    private static final int COLOR_REPORT = 0xFFB4472A;
+    private static final int COLOR_REPORT_BG = 0xFFFFF9F4;
+    private static final int COLOR_REPORT_LINE = 0xFFF3D9CD;
+    private static final int COLOR_REPORT_BADGE = 0xFFFFE7DC;
+    private static final int COLOR_EVENT = 0xFF956C2B;
+    private static final int COLOR_EVENT_BG = 0xFFFBF5E9;
+    private static final int COLOR_EVENT_LINE = 0xFFEEDFC2;
+    private static final int COLOR_EVENT_BADGE = 0xFFF6EACF;
+    private static final int COLOR_PAPER_BG = 0xFFFFFDF8;
+    private static final int COLOR_PAPER_LINE = 0xFFEFE3D3;
+    private static final int COLOR_PAPER_BADGE = 0xFFF2ECE3;
+    private static final int COLOR_PAPER_TEXT = 0xFF7A6C5C;
+    private static final float CARD_RADIUS_DP = 16f;
     /** Visible height of the closed peek, excluding the system bottom inset. */
-    private static final int PEEK_HEIGHT_DP = 88;
+    private static final int PEEK_HEIGHT_DP = 104;
 
     private final View sheetShadow;
     private final int shadowExtentPx;
@@ -100,12 +167,12 @@ final class HomeDrawer extends FrameLayout {
     private final RecyclerView list;
     private final TextView emptyView;
     private final TextView countBadge;
+    private final TextView recentStamp;
     private final ChatAdapter adapter = new ChatAdapter();
     private final List<ChatItem> chats = new ArrayList<>();
     private final int touchSlop;
     private final int openAutoDistancePx;
     private final int closeAutoDistancePx;
-    private final int rowBackgroundRes;
 
     @Nullable
     private Listener listener;
@@ -153,11 +220,6 @@ final class HomeDrawer extends FrameLayout {
         sheetHeightPx = Math.max(peekHeightPx + dp(160), Math.round(screenHeight * 0.82f));
         travelPx = Math.max(dp(80), sheetHeightPx - peekHeightPx);
 
-        TypedValue backgroundValue = new TypedValue();
-        getContext().getTheme().resolveAttribute(
-                android.R.attr.selectableItemBackground, backgroundValue, true);
-        rowBackgroundRes = backgroundValue.resourceId;
-
         scrim = new View(context);
         scrim.setBackgroundColor(0x6B18110C);
         scrim.setAlpha(0f);
@@ -168,7 +230,7 @@ final class HomeDrawer extends FrameLayout {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         shadowExtentPx = dp(36);
-        sheetShadow = new SheetShadowView(context, shadowExtentPx, dp(30), dp(12), 0x998E8E8E);
+        sheetShadow = new SheetShadowView(context, shadowExtentPx, dp(24), dp(12), 0x998E8E8E);
         addView(sheetShadow, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, sheetHeightPx + shadowExtentPx, Gravity.BOTTOM));
 
@@ -176,7 +238,7 @@ final class HomeDrawer extends FrameLayout {
         GradientDrawable sheetBg = new GradientDrawable();
         sheetBg.setShape(GradientDrawable.RECTANGLE);
         sheetBg.setColor(0xFFFFFBF6);
-        float sheetRadius = dp(30);
+        float sheetRadius = dp(24);
         sheetBg.setCornerRadii(new float[]{
                 sheetRadius, sheetRadius, sheetRadius, sheetRadius, 0f, 0f, 0f, 0f});
         sheet.setBackground(sheetBg);
@@ -189,7 +251,7 @@ final class HomeDrawer extends FrameLayout {
                     outline.setEmpty();
                     return;
                 }
-                float radius = Math.min(dp(30), Math.min(width, height) / 2f);
+                float radius = Math.min(dp(24), Math.min(width, height) / 2f);
                 Path path = new Path();
                 path.addRoundRect(0f, 0f, width, height,
                         new float[]{radius, radius, radius, radius, 0f, 0f, 0f, 0f},
@@ -217,28 +279,28 @@ final class HomeDrawer extends FrameLayout {
 
         content = new LinearLayout(context);
         content.setOrientation(LinearLayout.VERTICAL);
-        content.setPadding(dp(10), dp(12), dp(10), 0);
+        content.setPadding(dp(8), dp(8), dp(8), 0);
         sheet.addView(content, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         View handle = new View(context);
         handle.setBackground(rounded(0x331C1816, 2));
-        LinearLayout.LayoutParams handleLp = new LinearLayout.LayoutParams(dp(64), dp(4));
+        LinearLayout.LayoutParams handleLp = new LinearLayout.LayoutParams(dp(42), dp(4));
         handleLp.gravity = Gravity.CENTER_HORIZONTAL;
-        handleLp.bottomMargin = dp(8);
+        handleLp.bottomMargin = dp(6);
         content.addView(handle, handleLp);
 
         LinearLayout head = new LinearLayout(context);
         head.setOrientation(LinearLayout.HORIZONTAL);
         head.setGravity(Gravity.CENTER_VERTICAL);
         content.addView(head, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(36)));
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(30)));
 
         TextView title = new TextView(context);
         title.setText("聊天列表");
-        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18.5f);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 21f);
         title.setTypeface(Fonts.bold());
-        title.setLetterSpacing(-0.01f);
+        title.setLetterSpacing(-0.02f);
         title.setTextColor(COLOR_INK);
         title.setIncludeFontPadding(false);
         head.addView(title, new LinearLayout.LayoutParams(
@@ -249,41 +311,50 @@ final class HomeDrawer extends FrameLayout {
         countBadge.setTypeface(Fonts.bold());
         countBadge.setTextColor(0xFF3C2E20);
         countBadge.setBackground(rounded(COLOR_WARM, 9));
-        countBadge.setPadding(dp(8), dp(3), dp(8), dp(3));
+        countBadge.setPadding(dp(8), dp(4), dp(8), dp(4));
         countBadge.setIncludeFontPadding(false);
         countBadge.setGravity(Gravity.CENTER);
         LinearLayout.LayoutParams countLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        countLp.leftMargin = dp(8);
+        countLp.leftMargin = dp(7);
         head.addView(countBadge, countLp);
 
         View headerSpacer = new View(context);
         head.addView(headerSpacer, new LinearLayout.LayoutParams(0, 1, 1f));
 
-        LinearLayout headerActions = new LinearLayout(context);
-        headerActions.setOrientation(LinearLayout.HORIZONTAL);
-        headerActions.setGravity(Gravity.CENTER_VERTICAL);
-        addHeaderAction(headerActions, R.drawable.ic_report_proactive, "proactive",
-                () -> {
+        recentStamp = new TextView(context);
+        recentStamp.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
+        recentStamp.setTypeface(Fonts.bold());
+        recentStamp.setTextColor(COLOR_MUTED);
+        recentStamp.setIncludeFontPadding(false);
+        recentStamp.setSingleLine(true);
+        recentStamp.setText("最近 --:--");
+        head.addView(recentStamp, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        LinearLayout quickRow = new LinearLayout(context);
+        quickRow.setOrientation(LinearLayout.HORIZONTAL);
+        quickRow.setGravity(Gravity.CENTER_VERTICAL);
+        addQuickAction(quickRow, R.drawable.ic_report_proactive, "主动",
+                0xFFFFF4E8, 0xFFF5DFC9, 0xFFB16B3E, () -> {
                     if (listener != null) listener.onProactiveClick();
                 });
-        addHeaderAction(headerActions, R.drawable.ic_report_ragmem, "ragmem",
-                () -> {
+        addQuickAction(quickRow, R.drawable.ic_report_ragmem, "记忆",
+                0xFFF5F1FC, 0xFFE4DBF3, 0xFF7765AD, () -> {
                     if (listener != null) listener.onRagMemClick();
                 });
-        addHeaderAction(headerActions, R.drawable.ic_report_settings, "settings",
-                () -> {
+        addQuickAction(quickRow, R.drawable.ic_report_settings, "设置",
+                0xFFF3F8EE, 0xFFDCE9D2, 0xFF5F7E54, () -> {
                     if (listener != null) listener.onSettingsClick();
                 });
-        addHeaderAction(headerActions, R.drawable.ic_report_archive, "archive",
-                () -> {
+        addQuickAction(quickRow, R.drawable.ic_report_archive, "归档",
+                0xFFF4F7FA, 0xFFDFE7F0, 0xFF5D7695, () -> {
                     if (listener != null) listener.onArchiveClick();
                 });
-        LinearLayout.LayoutParams actionsLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(36));
-        actionsLp.leftMargin = dp(4);
-        actionsLp.rightMargin = -dp(5);
-        head.addView(headerActions, actionsLp);
+        LinearLayout.LayoutParams quickLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        quickLp.topMargin = dp(7);
+        content.addView(quickRow, quickLp);
 
         list = new RecyclerView(context);
         list.setLayoutManager(new LinearLayoutManager(context));
@@ -292,7 +363,7 @@ final class HomeDrawer extends FrameLayout {
         list.setVerticalScrollBarEnabled(false);
         list.setOverScrollMode(View.OVER_SCROLL_NEVER);
         list.setClipToPadding(false);
-        list.setPadding(0, dp(8), 0, dp(34) + bottomInsetPx);
+        list.setPadding(0, dp(4), 0, dp(28) + bottomInsetPx);
         content.addView(list, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
@@ -372,10 +443,29 @@ final class HomeDrawer extends FrameLayout {
 
     private void applyChatList() {
         countBadge.setText(String.valueOf(chats.size()));
+        if (recentStamp != null) {
+            if (chats.isEmpty()) {
+                recentStamp.setText("最近 --:--");
+            } else {
+                long latest = 0L;
+                for (ChatItem item : chats) latest = Math.max(latest, item.updatedAt);
+                recentStamp.setText("最近 " + new java.text.SimpleDateFormat(
+                        "HH:mm", Locale.ENGLISH).format(new java.util.Date(latest)));
+            }
+        }
         adapter.notifyDataSetChanged();
         boolean empty = chats.isEmpty();
         list.setVisibility(empty ? View.GONE : View.VISIBLE);
         emptyView.setVisibility(empty ? View.VISIBLE : View.GONE);
+    }
+
+    private static boolean sameDay(long a, long b) {
+        Calendar ca = Calendar.getInstance();
+        ca.setTimeInMillis(a);
+        Calendar cb = Calendar.getInstance();
+        cb.setTimeInMillis(b);
+        return ca.get(Calendar.YEAR) == cb.get(Calendar.YEAR)
+                && ca.get(Calendar.DAY_OF_YEAR) == cb.get(Calendar.DAY_OF_YEAR);
     }
 
     void close() {
@@ -483,9 +573,9 @@ final class HomeDrawer extends FrameLayout {
             shadowLp.height = shadowHeight;
             sheetShadow.setLayoutParams(shadowLp);
         }
-        int listBottom = dp(34) + bottomInsetPx;
+        int listBottom = dp(28) + bottomInsetPx;
         if (list.getPaddingBottom() != listBottom) {
-            list.setPadding(0, dp(8), 0, listBottom);
+            list.setPadding(0, dp(4), 0, listBottom);
         }
         applyVisuals();
     }
@@ -706,24 +796,40 @@ final class HomeDrawer extends FrameLayout {
     // Header actions and chat rows
     // ------------------------------------------------------------------
 
-    private void addHeaderAction(LinearLayout parent, int iconRes, String label,
-                                 Runnable action) {
-        ImageView button = new ImageView(getContext());
-        button.setImageResource(iconRes);
-        button.setImageTintList(ColorStateList.valueOf(COLOR_INK));
-        button.setScaleType(ImageView.ScaleType.CENTER);
-        button.setPadding(dp(5), dp(5), dp(5), dp(5));
-        button.setContentDescription(label);
-        button.setTooltipText(label);
-        button.setBackground(null);
-        button.setClickable(true);
-        button.setFocusable(true);
-        PressMotion.attach(button, 0.88f, 0.55f);
-        button.setOnClickListener(v -> action.run());
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(34), dp(34));
-        int count = parent.getChildCount();
-        if (count > 0) lp.leftMargin = dp(2);
-        parent.addView(button, lp);
+    private void addQuickAction(LinearLayout parent, int iconRes, String label,
+                                int bgColor, int borderColor, int tint, Runnable action) {
+        LinearLayout chip = new LinearLayout(getContext());
+        chip.setOrientation(LinearLayout.VERTICAL);
+        chip.setGravity(Gravity.CENTER);
+        chip.setBackground(roundedStroke(bgColor, borderColor, 11f));
+        chip.setClickable(true);
+        chip.setFocusable(true);
+        chip.setContentDescription(label);
+        chip.setTooltipText(label);
+        PressMotion.attach(chip, 0.94f, 0.6f);
+        chip.setOnClickListener(v -> action.run());
+
+        ImageView icon = new ImageView(getContext());
+        icon.setImageResource(iconRes);
+        icon.setColorFilter(tint);
+        icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        chip.addView(icon, new LinearLayout.LayoutParams(dp(17), dp(17)));
+
+        TextView text = new TextView(getContext());
+        text.setText(label);
+        text.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
+        text.setTypeface(Fonts.bold());
+        text.setTextColor(tint);
+        text.setIncludeFontPadding(false);
+        text.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams textLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        textLp.topMargin = dp(2);
+        chip.addView(text, textLp);
+
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(44), 1f);
+        if (parent.getChildCount() > 0) lp.leftMargin = dp(6);
+        parent.addView(chip, lp);
     }
 
     private static final class RowTouchGuard implements View.OnTouchListener {
@@ -755,15 +861,33 @@ final class HomeDrawer extends FrameLayout {
 
     private static final class ChatHolder extends RecyclerView.ViewHolder {
         final LinearLayout wrapper;
+        final LinearLayout card;
         final RowTouchGuard touchGuard;
+        final TextView dayNum;
+        final TextView dayWeek;
+        final TextView dayCount;
+        final LinearLayout chipBox;
+        final ImageView chipIcon;
+        final TextView chipText;
+        final TextView timeView;
         final TextView titleView;
         final TextView previewView;
 
-        ChatHolder(LinearLayout wrapper, RowTouchGuard touchGuard, TextView titleView,
-                   TextView previewView) {
+        ChatHolder(LinearLayout wrapper, LinearLayout card, RowTouchGuard touchGuard,
+                   TextView dayNum, TextView dayWeek, TextView dayCount,
+                   LinearLayout chipBox, ImageView chipIcon, TextView chipText,
+                   TextView timeView, TextView titleView, TextView previewView) {
             super(wrapper);
             this.wrapper = wrapper;
+            this.card = card;
             this.touchGuard = touchGuard;
+            this.dayNum = dayNum;
+            this.dayWeek = dayWeek;
+            this.dayCount = dayCount;
+            this.chipBox = chipBox;
+            this.chipIcon = chipIcon;
+            this.chipText = chipText;
+            this.timeView = timeView;
             this.titleView = titleView;
             this.previewView = previewView;
         }
@@ -776,44 +900,182 @@ final class HomeDrawer extends FrameLayout {
         public ChatHolder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
             Context context = getContext();
             LinearLayout wrapper = new LinearLayout(context);
-            wrapper.setOrientation(LinearLayout.VERTICAL);
-            wrapper.setPadding(0, dp(15), 0, dp(15));
+            wrapper.setOrientation(LinearLayout.HORIZONTAL);
+            wrapper.setPadding(dp(6), dp(8), dp(8), 0);
             wrapper.setLayoutParams(new RecyclerView.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-            if (rowBackgroundRes != 0) wrapper.setBackgroundResource(rowBackgroundRes);
             RowTouchGuard touchGuard = new RowTouchGuard(touchSlop);
             wrapper.setOnTouchListener(touchGuard);
 
+            LinearLayout rail = new LinearLayout(context);
+            rail.setOrientation(LinearLayout.VERTICAL);
+            rail.setPadding(0, dp(2), 0, 0);
+            LinearLayout.LayoutParams railLp = new LinearLayout.LayoutParams(
+                    dp(44), ViewGroup.LayoutParams.MATCH_PARENT);
+            railLp.rightMargin = dp(10);
+            wrapper.addView(rail, railLp);
+
+            TextView dayNum = new TextView(context);
+            dayNum.setTextSize(TypedValue.COMPLEX_UNIT_SP, 31f);
+            dayNum.setTypeface(Fonts.bold());
+            dayNum.setLetterSpacing(-0.04f);
+            dayNum.setIncludeFontPadding(false);
+            dayNum.setTextColor(COLOR_DATE_MUTED);
+            rail.addView(dayNum, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+            TextView dayWeek = new TextView(context);
+            dayWeek.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
+            dayWeek.setTypeface(Fonts.bold());
+            dayWeek.setIncludeFontPadding(false);
+            dayWeek.setTextColor(0xFF8F8273);
+            LinearLayout.LayoutParams weekLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            weekLp.topMargin = dp(4);
+            rail.addView(dayWeek, weekLp);
+
+            TextView dayCount = new TextView(context);
+            dayCount.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f);
+            dayCount.setTypeface(Fonts.regular());
+            dayCount.setIncludeFontPadding(false);
+            dayCount.setTextColor(0xFFB3A696);
+            LinearLayout.LayoutParams countLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            countLp.topMargin = dp(1);
+            rail.addView(dayCount, countLp);
+
+            LinearLayout card = new LinearLayout(context);
+            card.setOrientation(LinearLayout.VERTICAL);
+            card.setPadding(dp(13), dp(11), dp(13), dp(12));
+            LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            wrapper.addView(card, cardLp);
+
+            LinearLayout meta = new LinearLayout(context);
+            meta.setOrientation(LinearLayout.HORIZONTAL);
+            meta.setGravity(Gravity.CENTER_VERTICAL);
+
+            LinearLayout chipBox = new LinearLayout(context);
+            chipBox.setOrientation(LinearLayout.HORIZONTAL);
+            chipBox.setGravity(Gravity.CENTER_VERTICAL);
+            chipBox.setPadding(dp(6), 0, dp(7), 0);
+            ImageView chipIcon = new ImageView(context);
+            chipIcon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            chipBox.addView(chipIcon, new LinearLayout.LayoutParams(dp(11), dp(11)));
+            TextView chipText = new TextView(context);
+            chipText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
+            chipText.setTypeface(Fonts.bold());
+            chipText.setLetterSpacing(0.01f);
+            chipText.setIncludeFontPadding(false);
+            chipText.setSingleLine(true);
+            LinearLayout.LayoutParams chipTextLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            chipTextLp.leftMargin = dp(4);
+            chipBox.addView(chipText, chipTextLp);
+            LinearLayout.LayoutParams chipBoxLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(21));
+            meta.addView(chipBox, chipBoxLp);
+
+            View spacer = new View(context);
+            meta.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
+
+            TextView timeView = new TextView(context);
+            timeView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
+            timeView.setTypeface(Fonts.regular());
+            timeView.setIncludeFontPadding(false);
+            timeView.setTextColor(COLOR_MUTED);
+            meta.addView(timeView, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            card.addView(meta, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
             TextView titleView = new TextView(context);
-            titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17.5f);
+            titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
             titleView.setTypeface(Fonts.bold());
-            titleView.setLetterSpacing(-0.02f);
+            titleView.setLetterSpacing(-0.012f);
             titleView.setTextColor(COLOR_INK);
             titleView.setIncludeFontPadding(false);
             titleView.setSingleLine(true);
             titleView.setEllipsize(TextUtils.TruncateAt.END);
-            wrapper.addView(titleView, new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            titleLp.topMargin = dp(7);
+            card.addView(titleView, titleLp);
 
             TextView previewView = new TextView(context);
             previewView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
-            previewView.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
+            previewView.setTypeface(Fonts.regular());
             previewView.setTextColor(COLOR_INK_SOFT);
             previewView.setIncludeFontPadding(false);
-            previewView.setLineSpacing(dp(1), 1.25f);
+            previewView.setLineSpacing(dp(1), 1.28f);
             previewView.setMaxLines(2);
             previewView.setEllipsize(TextUtils.TruncateAt.END);
             LinearLayout.LayoutParams previewLp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            previewLp.topMargin = dp(5);
-            wrapper.addView(previewView, previewLp);
+            previewLp.topMargin = dp(4);
+            card.addView(previewView, previewLp);
 
-            return new ChatHolder(wrapper, touchGuard, titleView, previewView);
+            return new ChatHolder(wrapper, card, touchGuard, dayNum, dayWeek, dayCount,
+                    chipBox, chipIcon, chipText, timeView, titleView, previewView);
         }
 
         @Override
         public void onBindViewHolder(@NonNull ChatHolder holder, int position) {
             ChatItem item = chats.get(position);
+            boolean firstGroup = position == 0
+                    || !sameDay(item.updatedAt, chats.get(position - 1).updatedAt);
+            if (firstGroup) {
+                Calendar cal = Calendar.getInstance();
+                cal.setTimeInMillis(item.updatedAt);
+                holder.dayNum.setText(String.valueOf(cal.get(Calendar.DAY_OF_MONTH)));
+                holder.dayNum.setTextColor(sameDay(item.updatedAt, System.currentTimeMillis())
+                        ? COLOR_DATE_CORAL : COLOR_DATE_MUTED);
+                holder.dayWeek.setText(new java.text.SimpleDateFormat(
+                        "EEE", Locale.SIMPLIFIED_CHINESE).format(new java.util.Date(item.updatedAt)));
+                int groupCount = 1;
+                for (int i = position + 1; i < chats.size()
+                        && sameDay(item.updatedAt, chats.get(i).updatedAt); i++) {
+                    groupCount++;
+                }
+                holder.dayCount.setText(groupCount + " 段");
+                holder.dayNum.setVisibility(View.VISIBLE);
+                holder.dayWeek.setVisibility(View.VISIBLE);
+                holder.dayCount.setVisibility(View.VISIBLE);
+            } else {
+                holder.dayNum.setVisibility(View.INVISIBLE);
+                holder.dayWeek.setVisibility(View.INVISIBLE);
+                holder.dayCount.setVisibility(View.INVISIBLE);
+            }
+
+            int cardBg;
+            int cardLine;
+            int chipBg;
+            int chipText;
+            switch (item.variant) {
+                case "todo":
+                    cardBg = COLOR_TODO_BG; cardLine = COLOR_TODO_LINE;
+                    chipBg = COLOR_TODO_BADGE; chipText = COLOR_TODO; break;
+                case "note":
+                    cardBg = COLOR_NOTE_BG; cardLine = COLOR_NOTE_LINE;
+                    chipBg = COLOR_NOTE_BADGE; chipText = COLOR_NOTE; break;
+                case "report":
+                    cardBg = COLOR_REPORT_BG; cardLine = COLOR_REPORT_LINE;
+                    chipBg = COLOR_REPORT_BADGE; chipText = COLOR_REPORT; break;
+                case "event":
+                    cardBg = COLOR_EVENT_BG; cardLine = COLOR_EVENT_LINE;
+                    chipBg = COLOR_EVENT_BADGE; chipText = COLOR_EVENT; break;
+                default:
+                    cardBg = COLOR_PAPER_BG; cardLine = COLOR_PAPER_LINE;
+                    chipBg = COLOR_PAPER_BADGE; chipText = COLOR_PAPER_TEXT; break;
+            }
+            holder.card.setBackground(roundedStroke(cardBg, cardLine, CARD_RADIUS_DP));
+            holder.chipBox.setBackground(rounded(chipBg, 6));
+            holder.chipText.setTextColor(chipText);
+            holder.chipText.setText(item.chip);
+            holder.chipIcon.setColorFilter(chipText);
+            holder.chipIcon.setImageResource(chipIconRes(item.chip));
+            holder.timeView.setText(new java.text.SimpleDateFormat(
+                    "HH:mm", Locale.ENGLISH).format(new java.util.Date(item.updatedAt)));
             holder.titleView.setText(item.title);
             if (item.preview.isEmpty()) {
                 holder.previewView.setVisibility(View.GONE);
@@ -837,6 +1099,14 @@ final class HomeDrawer extends FrameLayout {
         public int getItemCount() {
             return chats.size();
         }
+    }
+
+    private static int chipIconRes(String chip) {
+        if (chip == null) return R.drawable.ic_agent_chip_chat;
+        if (chip.contains("语音")) return R.drawable.ic_agent_chip_voice;
+        if (chip.contains("屏幕")) return R.drawable.ic_agent_chip_screen;
+        if (chip.contains("待办")) return R.drawable.ic_agent_chip_check;
+        return R.drawable.ic_agent_chip_chat;
     }
 
     /**
@@ -886,8 +1156,15 @@ final class HomeDrawer extends FrameLayout {
 
     private GradientDrawable rounded(int color, float radiusDp) {
         GradientDrawable bg = new GradientDrawable();
+        bg.setShape(GradientDrawable.RECTANGLE);
         bg.setColor(color);
         bg.setCornerRadius(dp(radiusDp));
+        return bg;
+    }
+
+    private GradientDrawable roundedStroke(int fill, int stroke, float radiusDp) {
+        GradientDrawable bg = rounded(fill, radiusDp);
+        bg.setStroke(Math.max(1, dp(1)), stroke);
         return bg;
     }
 

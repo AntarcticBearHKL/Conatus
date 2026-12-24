@@ -7,6 +7,7 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Insets;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.text.Editable;
 import android.text.TextWatcher;
@@ -175,7 +176,6 @@ public final class AgentOverlayActivity extends Activity {
         card = findViewById(R.id.agent_overlay_card);
 
         View pageRoot = getLayoutInflater().inflate(R.layout.agent_page, card, false);
-        pageRoot.setBackgroundColor(Color.TRANSPARENT);
         card.addView(pageRoot);
 
         scrim.setOnClickListener(v -> finish());
@@ -306,16 +306,21 @@ public final class AgentOverlayActivity extends Activity {
             LinearLayout row = (LinearLayout) parent;
             ImageView mic = new ImageView(this);
             mic.setImageResource(R.drawable.ic_mic);
-            mic.setColorFilter(getColor(R.color.ink_soft));
+            mic.setColorFilter(getColor(R.color.accent));
             mic.setContentDescription("语音输入");
             mic.setClickable(true);
             mic.setFocusable(true);
-            mic.setPadding(dp(9), dp(9), dp(9), dp(9));
+            mic.setPadding(dp(10), dp(10), dp(10), dp(10));
+            GradientDrawable micBg = new GradientDrawable();
+            micBg.setShape(GradientDrawable.OVAL);
+            micBg.setColor(0xFFFBEFE4);
+            micBg.setStroke(Math.max(1, dp(1)), 0xFFF4DAC8);
+            mic.setBackground(micBg);
             mic.setOnClickListener(v -> onMicTapped());
-            int size = dp(40);
+            int size = dp(38);
             LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(size, size);
-            mlp.leftMargin = dp(2);
-            mlp.rightMargin = dp(2);
+            mlp.leftMargin = dp(6);
+            mlp.rightMargin = dp(5);
             int index = row.indexOfChild(input);
             row.addView(mic, index + 1, mlp);
             micButton = mic;
@@ -377,16 +382,16 @@ public final class AgentOverlayActivity extends Activity {
             tint = getColor(R.color.muted);
             description = "正在转写";
         } else {
-            tint = getColor(R.color.ink_soft);
+            tint = getColor(R.color.accent);
             description = "语音输入";
         }
         micButton.setColorFilter(tint);
-        micButton.setAlpha(state == VoiceInput.STATE_TRANSCRIBING ? 0.66f : 1f);
+        micButton.setAlpha(state == VoiceInput.STATE_TRANSCRIBING ? 0.6f : 1f);
         micButton.setContentDescription(description);
         micButton.animate().cancel();
         micButton.animate()
-                .scaleX(state == VoiceInput.STATE_RECORDING ? 1.12f : 1f)
-                .scaleY(state == VoiceInput.STATE_RECORDING ? 1.12f : 1f)
+                .scaleX(state == VoiceInput.STATE_RECORDING ? 1.06f : 1f)
+                .scaleY(state == VoiceInput.STATE_RECORDING ? 1.06f : 1f)
                 .setDuration(120L)
                 .start();
         if (inputField != null) {

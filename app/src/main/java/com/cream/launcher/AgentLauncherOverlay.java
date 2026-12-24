@@ -92,6 +92,7 @@ final class AgentLauncherOverlay {
     private static boolean voiceHolding;
     private static View pressedView;
     private static String dismissedPackage = "";
+    private static boolean homeDrawerOpen;
     private static ValueAnimator snapAnimator;
     private static int snapTargetX;
     private static int snapTargetY;
@@ -185,6 +186,7 @@ final class AgentLauncherOverlay {
             lp = null;
             lastForeignPackage = "";
             dismissedPackage = "";
+            homeDrawerOpen = false;
             voiceHoldPending = false;
             voiceHoldLatched = false;
             voiceHolding = false;
@@ -299,9 +301,27 @@ final class AgentLauncherOverlay {
         main.postDelayed(AgentLauncherOverlay::refresh, 280L);
     }
 
+    /** The open chat-list drawer covers the home; keep the floating dock out of its way. */
+    static void setHomeDrawerOpen(boolean open) {
+        Runnable apply = () -> {
+            homeDrawerOpen = open;
+            if (open) {
+                hide();
+            } else {
+                refresh();
+            }
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) apply.run();
+        else main.post(apply);
+    }
+
     private static void refresh() {
         if (service == null || wm == null) return;
         if (LiveAgentSession.isSessionActive()) {
+            hide();
+            return;
+        }
+        if (homeDrawerOpen) {
             hide();
             return;
         }
@@ -615,7 +635,7 @@ final class AgentLauncherOverlay {
     }
 
     private static void show() {
-        if (service == null || wm == null || added || isLocked(service)) return;
+        if (service == null || wm == null || added || isLocked(service) || homeDrawerOpen) return;
         if (LiveAgentSession.isSessionActive()) return;
         AgentVoiceHoldOverlay.ensureLayer();
         if (dock == null) dock = buildDock(service);

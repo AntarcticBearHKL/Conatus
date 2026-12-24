@@ -28,5 +28,31 @@
     <color name="report_muted">#8E7C6D</color>
     <color name="report_line">#EADACA</color>
 
+    <color name="agent_paper">#FFFDF8</color>
+    <color name="agent_paper_line">#F0E3D2</color>
+    <color name="agent_bubble">#FBE8DC</color>
+    <color name="agent_bubble_line">#F4D2C1</color>
+    <color name="agent_todo_bg">#F3F8EE</color>
+    <color name="agent_todo_line">#DCE9D2</color>
+    <color name="agent_todo_text">#56774A</color>
+    <color name="agent_todo_badge">#E8F1E1</color>
+    <color name="agent_note_bg">#F4F7FA</color>
+    <color name="agent_note_line">#DFE7F0</color>
+    <color name="agent_note_text">#526B8A</color>
+    <color name="agent_note_badge">#E6EDF5</color>
+    <color name="agent_report_bg">#FFF9F4</color>
+    <color name="agent_report_line">#F3D9CD</color>
+    <color name="agent_report_text">#B4472A</color>
+    <color name="agent_report_badge">#FFE7DC</color>
+    <color name="agent_event_bg">#FBF5E9</color>
+    <color name="agent_event_line">#EEDFC2</color>
+    <color name="agent_event_text">#956C2B</color>
+    <color name="agent_event_badge">#F6EACF</color>
+    <color name="agent_util_bg">#F8F3EA</color>
+    <color name="agent_util_line">#EFE3D4</color>
+    <color name="agent_saved_text">#5F7E54</color>
+    <color name="agent_label">#7A6A58</color>
+    <color name="agent_label_you">#B94E34</color>
+
     <color name="icon_background">#FFF3E2</color>
 </resources>
