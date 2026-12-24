@@ -5,24 +5,25 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
-import android.content.SharedPreferences;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.PixelFormat;
 import android.graphics.drawable.GradientDrawable;
+import android.hardware.display.DisplayManager;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
 import android.util.TypedValue;
+import android.view.Display;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.LayoutInflater;
-import android.view.MotionEvent;
+import android.view.Surface;
 import android.view.View;
-import android.view.ViewConfiguration;
 import android.view.WindowManager;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.ImageView;
+import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import java.util.concurrent.ExecutorService;
@@ -40,9 +41,6 @@ import java.util.concurrent.Executors;
  */
 final class AgentLauncherOverlay {
     private static final String TAG = "CreamAgentBubble";
-    private static final String PREFS = "cream_launcher";
-    private static final String PREF_X = "agent_dock_x";
-    private static final String PREF_Y = "agent_dock_y";
     private static final int DOCK_WIDTH_DP = 68;
     private static final int DOCK_HEIGHT_DP = 128;
     private static final int DOCK_CORNER_DP = 8;
@@ -67,14 +65,10 @@ final class AgentLauncherOverlay {
     private static String lastForeignPackage = "";
     private static int widthPx;
     private static int heightPx;
-    private static int touchSlop;
     private static int screenW;
     private static int screenH;
-    private static float downRawX;
-    private static float downRawY;
-    private static int startX;
-    private static int startY;
-    private static boolean dragging;
+    private static boolean landscapeLayout;
+    private static View dockContent;
 
     // Live Gaussian sample-blur backdrop
     private static final ExecutorService blurExecutor = Executors.newSingleThreadExecutor(r -> {
@@ -93,10 +87,6 @@ final class AgentLauncherOverlay {
 
     private static final Runnable sampleRunnable = () -> {
         if (samplingActive && added && !sampleInFlight) startSample();
-    };
-
-    private static final Runnable moveBlurRunnable = () -> {
-        if (samplingActive && added) submitCropFromLatest();
     };
 
     private static final BroadcastReceiver screenReceiver = new BroadcastReceiver() {
@@ -118,11 +108,10 @@ final class AgentLauncherOverlay {
     static void attach(CreamAccessibilityService svc) {
         service = svc;
         wm = (WindowManager) svc.getSystemService(Context.WINDOW_SERVICE);
-        touchSlop = ViewConfiguration.get(svc).getScaledTouchSlop();
-        screenW = svc.getResources().getDisplayMetrics().widthPixels;
-        screenH = svc.getResources().getDisplayMetrics().heightPixels;
-        widthPx = dp(svc, DOCK_WIDTH_DP);
-        heightPx = dp(svc, DOCK_HEIGHT_DP);
+        refreshScreenMetrics(svc);
+        int[] frame = computeFixedFrame(svc);
+        widthPx = frame[0];
+        heightPx = frame[1];
         if (!receiverRegistered) {
             try {
                 IntentFilter filter = new IntentFilter();
@@ -160,31 +149,92 @@ final class AgentLauncherOverlay {
             service = null;
             wm = null;
             dock = null;
+            dockContent = null;
             lp = null;
             blurView = null;
             tintView = null;
             lastForeignPackage = "";
-            dragging = false;
         });
     }
 
     static void onConfigurationChanged() {
         main.post(() -> {
             if (service == null || wm == null) return;
-            screenW = service.getResources().getDisplayMetrics().widthPixels;
-            screenH = service.getResources().getDisplayMetrics().heightPixels;
-            widthPx = dp(service, DOCK_WIDTH_DP);
-            heightPx = dp(service, DOCK_HEIGHT_DP);
-            if (dock != null) applyDockTheme(dock, service);
+            refreshScreenMetrics(service);
+            int[] frame = computeFixedFrame(service);
+            widthPx = frame[0];
+            heightPx = frame[1];
+            if (dock != null) {
+                applyDockLayoutOrientation(dock);
+                applyDockTheme(dock, service);
+            }
             if (added && dock != null && lp != null) {
-                clampDockPosition(false);
+                lp.width = widthPx;
+                lp.height = heightPx;
+                lp.x = frame[2];
+                lp.y = frame[3];
                 try {
                     wm.updateViewLayout(dock, lp);
                 } catch (Exception ignored) {
                 }
                 startDockSampling();
+                submitCropFromLatest();
             }
         });
+    }
+
+    private static void refreshScreenMetrics(Context context) {
+        if (context == null) return;
+        screenW = context.getResources().getDisplayMetrics().widthPixels;
+        screenH = context.getResources().getDisplayMetrics().heightPixels;
+    }
+
+    private static int currentRotation(Context context) {
+        if (context == null) return Surface.ROTATION_0;
+        try {
+            DisplayManager dm = (DisplayManager) context.getSystemService(Context.DISPLAY_SERVICE);
+            Display display = dm == null ? null : dm.getDisplay(Display.DEFAULT_DISPLAY);
+            if (display != null) return display.getRotation();
+        } catch (Throwable ignored) {
+        }
+        return Surface.ROTATION_0;
+    }
+
+    /**
+     * Fixed anchor: the physical long edge that is the natural right side of
+     * the phone, at its midpoint. Rotating the device keeps the dock on that
+     * same physical edge; the window swaps to a horizontal bar on top/bottom
+     * in landscape and icons stay upright for the current display orientation.
+     *
+     * @return {width, height, x, y}
+     */
+    private static int[] computeFixedFrame(Context context) {
+        int rotation = currentRotation(context);
+        boolean landscape = rotation == Surface.ROTATION_90 || rotation == Surface.ROTATION_270;
+        int shortSide = dp(context, DOCK_WIDTH_DP);
+        int longSide = dp(context, DOCK_HEIGHT_DP);
+        int w = landscape ? longSide : shortSide;
+        int h = landscape ? shortSide : longSide;
+        int x;
+        int y;
+        if (rotation == Surface.ROTATION_90) {
+            // Natural right long edge becomes the logical top edge.
+            x = Math.max(0, (screenW - w) / 2);
+            y = 0;
+        } else if (rotation == Surface.ROTATION_180) {
+            // Natural right long edge becomes the logical left edge.
+            x = 0;
+            y = Math.max(0, (screenH - h) / 2);
+        } else if (rotation == Surface.ROTATION_270) {
+            // Natural right long edge becomes the logical bottom edge.
+            x = Math.max(0, (screenW - w) / 2);
+            y = Math.max(0, screenH - h);
+        } else {
+            // ROTATION_0: natural right long edge is the logical right edge.
+            x = Math.max(0, screenW - w);
+            y = Math.max(0, (screenH - h) / 2);
+        }
+        return new int[]{w, h, x, y};
     }
 
     private static final Runnable ownRecheckRunnable = AgentLauncherOverlay::refresh;
@@ -310,14 +360,12 @@ final class AgentLauncherOverlay {
         if (LiveAgentSession.isSessionActive()) return;
         if (dock == null) dock = buildDock(service);
         if (dock == null) return;
+        refreshScreenMetrics(service);
+        int[] frame = computeFixedFrame(service);
+        widthPx = frame[0];
+        heightPx = frame[1];
+        applyDockLayoutOrientation(dock);
         applyDockTheme(dock, service);
-        screenW = service.getResources().getDisplayMetrics().widthPixels;
-        screenH = service.getResources().getDisplayMetrics().heightPixels;
-        widthPx = dp(service, DOCK_WIDTH_DP);
-        heightPx = dp(service, DOCK_HEIGHT_DP);
-        SharedPreferences prefs = service.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        int defaultX = Math.max(0, screenW - widthPx);
-        int defaultY = Math.max(dp(service, 24), Math.round(screenH * 0.55f) - heightPx / 2);
         WindowManager.LayoutParams params = new WindowManager.LayoutParams(
                 widthPx,
                 heightPx,
@@ -327,8 +375,8 @@ final class AgentLauncherOverlay {
                         | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                 PixelFormat.TRANSLUCENT);
         params.gravity = Gravity.TOP | Gravity.START;
-        params.x = clamp(prefs.getInt(PREF_X, defaultX), 0, Math.max(0, screenW - widthPx));
-        params.y = clamp(prefs.getInt(PREF_Y, defaultY), 0, Math.max(0, screenH - heightPx));
+        params.x = frame[2];
+        params.y = frame[3];
         params.layoutInDisplayCutoutMode = WindowManager.LayoutParams
                 .LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
         params.setFitInsetsTypes(0);
@@ -339,17 +387,59 @@ final class AgentLauncherOverlay {
             added = true;
             startDockSampling();
             dock.post(() -> {
-                if (!added || dock == null || lp == null) return;
-                clampDockPosition(false);
-                try {
-                    wm.updateViewLayout(dock, lp);
-                } catch (Exception ignored) {
-                }
+                if (!added || dock == null) return;
                 submitCropFromLatest();
             });
         } catch (Exception error) {
             Log.w(TAG, "Unable to show agent dock", error);
             added = false;
+        }
+    }
+
+    /**
+     * Rotates the dock's internal layout to follow the display orientation:
+     * vertical strip on a portrait side edge, horizontal bar on a landscape
+     * long edge. Icons/text remain upright for the current orientation.
+     */
+    private static void applyDockLayoutOrientation(View root) {
+        if (root == null || service == null) return;
+        int rotation = currentRotation(service);
+        landscapeLayout = rotation == Surface.ROTATION_90 || rotation == Surface.ROTATION_270;
+        // Keep every half at the same physical spot: ROTATION_90 has natural-top
+        // on logical left, ROTATION_180 on logical bottom, ROTATION_270 on logical right.
+        boolean voiceFirst = rotation != Surface.ROTATION_180 && rotation != Surface.ROTATION_270;
+        LinearLayout content = root.findViewById(R.id.agent_dock_content);
+        View voice = root.findViewById(R.id.agent_dock_voice);
+        View divider = root.findViewById(R.id.agent_dock_divider);
+        View text = root.findViewById(R.id.agent_dock_text);
+        if (content == null || voice == null || divider == null || text == null) return;
+        content.setOrientation(landscapeLayout
+                ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams voiceLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
+        LinearLayout.LayoutParams textLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
+        LinearLayout.LayoutParams divLp;
+        if (landscapeLayout) {
+            voiceLp.width = 0;
+            voiceLp.height = LinearLayout.LayoutParams.MATCH_PARENT;
+            textLp.width = 0;
+            textLp.height = LinearLayout.LayoutParams.MATCH_PARENT;
+            divLp = new LinearLayout.LayoutParams(dp(service, 1), dp(service, 32));
+            divLp.gravity = Gravity.CENTER_VERTICAL;
+        } else {
+            divLp = new LinearLayout.LayoutParams(dp(service, 32), dp(service, 1));
+            divLp.gravity = Gravity.CENTER_HORIZONTAL;
+        }
+        content.removeAllViews();
+        if (voiceFirst) {
+            content.addView(voice, voiceLp);
+            content.addView(divider, divLp);
+            content.addView(text, textLp);
+        } else {
+            content.addView(text, textLp);
+            content.addView(divider, divLp);
+            content.addView(voice, voiceLp);
         }
     }
 
@@ -405,7 +495,6 @@ final class AgentLauncherOverlay {
         sampleGeneration++;
         blurGeneration++;
         main.removeCallbacks(sampleRunnable);
-        main.removeCallbacks(moveBlurRunnable);
         if (latestShot != null) {
             try {
                 latestShot.recycle();
@@ -486,8 +575,10 @@ final class AgentLauncherOverlay {
         if (sw <= 0 || sh <= 0 || screenW <= 0 || screenH <= 0) return;
         float scaleX = sw / (float) screenW;
         float scaleY = sh / (float) screenH;
-        int cropW = Math.max(1, Math.round(dockWidthPx() * scaleX));
-        int cropH = Math.max(1, Math.round(dockHeightPx() * scaleY));
+        final int targetW = widthPx > 0 ? widthPx : dp(service, DOCK_WIDTH_DP);
+        final int targetH = heightPx > 0 ? heightPx : dp(service, DOCK_HEIGHT_DP);
+        int cropW = Math.max(1, Math.round(targetW * scaleX));
+        int cropH = Math.max(1, Math.round(targetH * scaleY));
         int left = clamp(Math.round(lp.x * scaleX), 0, Math.max(0, sw - cropW));
         int top = clamp(Math.round(lp.y * scaleY), 0, Math.max(0, sh - cropH));
         cropW = Math.min(cropW, sw - left);
@@ -499,8 +590,6 @@ final class AgentLauncherOverlay {
         } catch (Throwable error) {
             return;
         }
-        final int targetW = dockWidthPx();
-        final int targetH = dockHeightPx();
         final long generation = ++blurGeneration;
         try {
             blurExecutor.execute(() -> {
@@ -656,73 +745,29 @@ final class AgentLauncherOverlay {
             View root = LayoutInflater.from(context).inflate(R.layout.agent_launcher_dock, null);
             blurView = root.findViewById(R.id.agent_dock_blur);
             tintView = root.findViewById(R.id.agent_dock_tint);
-            attachDockTouch(root, 0);
+            dockContent = root.findViewById(R.id.agent_dock_content);
+            root.setClickable(true);
+            root.setOnClickListener(v -> {
+            });
             View voice = root.findViewById(R.id.agent_dock_voice);
-            if (voice != null) attachDockTouch(voice, 1);
+            if (voice != null) {
+                voice.setOnClickListener(v -> {
+                    v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+                    openVoiceConversation();
+                });
+            }
             View text = root.findViewById(R.id.agent_dock_text);
-            if (text != null) attachDockTouch(text, 2);
+            if (text != null) {
+                text.setOnClickListener(v -> {
+                    v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+                    openTextConversation();
+                });
+            }
             return root;
         } catch (Exception error) {
             Log.w(TAG, "Unable to inflate agent dock", error);
             return null;
         }
-    }
-
-    private static void attachDockTouch(View view, final int action) {
-        if (view == null) return;
-        view.setOnTouchListener((v, event) -> {
-            if (lp == null || wm == null) return false;
-            switch (event.getActionMasked()) {
-                case MotionEvent.ACTION_DOWN:
-                    downRawX = event.getRawX();
-                    downRawY = event.getRawY();
-                    startX = lp.x;
-                    startY = lp.y;
-                    dragging = false;
-                    v.setAlpha(0.72f);
-                    return true;
-                case MotionEvent.ACTION_MOVE: {
-                    float dx = event.getRawX() - downRawX;
-                    float dy = event.getRawY() - downRawY;
-                    if (!dragging && (Math.abs(dx) > touchSlop || Math.abs(dy) > touchSlop)) {
-                        dragging = true;
-                    }
-                    if (dragging) {
-                        int w = dockWidthPx();
-                        int h = dockHeightPx();
-                        lp.x = clamp(startX + Math.round(dx), 0, Math.max(0, screenW - w));
-                        lp.y = clamp(startY + Math.round(dy), 0, Math.max(0, screenH - h));
-                        try {
-                            wm.updateViewLayout(dock, lp);
-                        } catch (Exception ignored) {
-                        }
-                        main.removeCallbacks(moveBlurRunnable);
-                        main.postDelayed(moveBlurRunnable, 24L);
-                    }
-                    return true;
-                }
-                case MotionEvent.ACTION_UP:
-                    v.setAlpha(1f);
-                    if (dragging) {
-                        dragging = false;
-                        snapToEdge();
-                    } else {
-                        v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
-                        if (action == 1) openVoiceConversation();
-                        else if (action == 2) openTextConversation();
-                    }
-                    return true;
-                case MotionEvent.ACTION_CANCEL:
-                    v.setAlpha(1f);
-                    if (dragging) {
-                        dragging = false;
-                        snapToEdge();
-                    }
-                    return true;
-                default:
-                    return true;
-            }
-        });
     }
 
     private static void openVoiceConversation() {
@@ -735,49 +780,6 @@ final class AgentLauncherOverlay {
         if (service == null) return;
         hide();
         AgentOverlayActivity.open(service);
-    }
-
-    private static void snapToEdge() {
-        if (lp == null || wm == null || dock == null) return;
-        int w = dockWidthPx();
-        int h = dockHeightPx();
-        lp.x = lp.x + w / 2 < screenW / 2 ? 0 : Math.max(0, screenW - w);
-        lp.y = clamp(lp.y, dp(service, 24), Math.max(dp(service, 24), screenH - h - dp(service, 24)));
-        try {
-            wm.updateViewLayout(dock, lp);
-        } catch (Exception ignored) {
-        }
-        saveDockPosition();
-        main.removeCallbacks(moveBlurRunnable);
-        main.post(moveBlurRunnable);
-    }
-
-    private static void clampDockPosition(boolean persist) {
-        if (lp == null) return;
-        int w = dockWidthPx();
-        int h = dockHeightPx();
-        int minY = service == null ? 0 : dp(service, 24);
-        lp.x = clamp(lp.x, 0, Math.max(0, screenW - w));
-        lp.y = clamp(lp.y, minY, Math.max(minY, screenH - h - minY));
-        if (persist) saveDockPosition();
-    }
-
-    private static void saveDockPosition() {
-        if (service == null || lp == null) return;
-        service.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-                .putInt(PREF_X, lp.x)
-                .putInt(PREF_Y, lp.y)
-                .apply();
-    }
-
-    private static int dockWidthPx() {
-        if (dock != null && dock.getWidth() > 0) return dock.getWidth();
-        return widthPx;
-    }
-
-    private static int dockHeightPx() {
-        if (dock != null && dock.getHeight() > 0) return dock.getHeight();
-        return heightPx;
     }
 
     private static int clamp(int value, int min, int max) {
