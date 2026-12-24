@@ -5,7 +5,7 @@
     android:layout_height="128dp"
     android:background="@drawable/agent_dock_bg"
     android:clickable="true"
-    android:contentDescription="棱跃悬浮工具条：语音提问、暂时隐藏">
+    android:contentDescription="棱跃悬浮工具条：按住说话，拖出可选择发文字或取消；隐藏">
 
     <LinearLayout
         android:id="@+id/agent_dock_content"
@@ -13,36 +13,23 @@
         android:layout_height="match_parent"
         android:orientation="vertical">
 
-        <LinearLayout
+        <FrameLayout
             android:id="@+id/agent_dock_voice"
             android:layout_width="match_parent"
             android:layout_height="0dp"
             android:layout_weight="1"
             android:clickable="true"
-            android:contentDescription="语音提问"
-            android:focusable="true"
-            android:gravity="center"
-            android:orientation="vertical">
+            android:contentDescription="按住说话，拖出可选择发文字或取消"
+            android:focusable="true">
 
             <ImageView
-                android:id="@+id/agent_dock_mic_icon"
-                android:layout_width="26dp"
-                android:layout_height="26dp"
+                android:id="@+id/agent_dock_voice_icon"
+                android:layout_width="28dp"
+                android:layout_height="28dp"
+                android:layout_gravity="center"
                 android:contentDescription="@null"
-                android:src="@drawable/ic_mic" />
-
-            <TextView
-                android:id="@+id/agent_dock_voice_label"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="3dp"
-                android:fontFamily="@font/alibaba_puhuiti_bold"
-                android:includeFontPadding="false"
-                android:singleLine="true"
-                android:text="语音"
-                android:textColor="#FF262626"
-                android:textSize="12sp" />
-        </LinearLayout>
+                android:src="@drawable/ic_voice_tech" />
+        </FrameLayout>
 
         <View
             android:id="@+id/agent_dock_divider"
@@ -52,35 +39,22 @@
             android:background="#26000000"
             android:importantForAccessibility="no" />
 
-        <LinearLayout
-            android:id="@+id/agent_dock_text"
+        <FrameLayout
+            android:id="@+id/agent_dock_hide"
             android:layout_width="match_parent"
             android:layout_height="0dp"
             android:layout_weight="1"
             android:clickable="true"
             android:contentDescription="暂时隐藏悬浮窗，切换应用后恢复"
-            android:focusable="true"
-            android:gravity="center"
-            android:orientation="vertical">
+            android:focusable="true">
 
             <ImageView
-                android:id="@+id/agent_dock_text_icon"
-                android:layout_width="24dp"
-                android:layout_height="24dp"
+                android:id="@+id/agent_dock_hide_icon"
+                android:layout_width="26dp"
+                android:layout_height="26dp"
+                android:layout_gravity="center"
                 android:contentDescription="@null"
                 android:src="@drawable/ic_hide" />
-
-            <TextView
-                android:id="@+id/agent_dock_text_label"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="3dp"
-                android:fontFamily="@font/alibaba_puhuiti_bold"
-                android:includeFontPadding="false"
-                android:singleLine="true"
-                android:text="隐藏"
-                android:textColor="#FF262626"
-                android:textSize="12sp" />
-        </LinearLayout>
+        </FrameLayout>
     </LinearLayout>
 </FrameLayout>

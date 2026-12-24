@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/agent_voice_hold_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#E8FFFFFA"
+    android:importantForAccessibility="noHideDescendants">
+
+    <com.cream.launcher.VoiceArcView
+        android:id="@+id/agent_voice_hold_arc"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom" />
+
+    <TextView
+        android:id="@+id/agent_voice_hold_hint"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|center_horizontal"
+        android:layout_marginBottom="128dp"
+        android:fontFamily="@font/alibaba_puhuiti_bold"
+        android:includeFontPadding="false"
+        android:letterSpacing="0.04"
+        android:text="发送语音"
+        android:textColor="@color/report_ink_soft"
+        android:textSize="14sp" />
+</FrameLayout>

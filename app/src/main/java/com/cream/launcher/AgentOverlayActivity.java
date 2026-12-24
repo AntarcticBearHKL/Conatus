@@ -42,6 +42,7 @@ import java.util.UUID;
 public final class AgentOverlayActivity extends Activity {
     private static final String TAG = "CreamAgentOverlay";
     private static final String EXTRA_OPEN_VOICE = "open_voice";
+    private static final String EXTRA_INITIAL_TEXT = "initial_text";
     private static final int REQ_RECORD_AUDIO = 7311;
     private static volatile boolean showing;
 
@@ -59,6 +60,16 @@ public final class AgentOverlayActivity extends Activity {
                 card.postDelayed(() -> {
                     if (!isFinishing() && !isDestroyed()) startVoiceCapture();
                 }, 260L);
+            }
+        }
+        if (!initialTextSent && initialText != null && !initialText.isEmpty()) {
+            initialTextSent = true;
+            final String prompt = initialText;
+            if (card != null) {
+                card.postDelayed(() -> {
+                    if (isFinishing() || isDestroyed() || controller == null) return;
+                    controller.submitText(prompt);
+                }, 280L);
             }
         }
     }
@@ -86,22 +97,38 @@ public final class AgentOverlayActivity extends Activity {
     private boolean voiceMode;
     private boolean autoVoicePending;
     private boolean pendingVoiceStart;
+    @Nullable
+    private String initialText;
+    private boolean initialTextSent;
 
     /** Opens a fresh floating conversation over the current app (text keyboard mode). */
     static void open(Context context) {
-        openInternal(context, false);
+        openInternal(context, false, null);
     }
 
     /** Opens the same conversation and starts a one-shot voice capture. */
     static void openVoice(Context context) {
-        openInternal(context, true);
+        openInternal(context, true, null);
     }
 
-    private static void openInternal(Context context, boolean voice) {
+    /** Opens the conversation and submits a spoken transcript as its first message. */
+    static void openWithText(Context context, String text) {
+        String prompt = text == null ? "" : text.trim();
+        if (prompt.isEmpty()) {
+            open(context);
+            return;
+        }
+        openInternal(context, false, prompt);
+    }
+
+    private static void openInternal(Context context, boolean voice, @Nullable String initialPrompt) {
         if (context == null) return;
         try {
             Intent intent = new Intent(context, AgentOverlayActivity.class);
             if (voice) intent.putExtra(EXTRA_OPEN_VOICE, true);
+            if (initialPrompt != null && !initialPrompt.trim().isEmpty()) {
+                intent.putExtra(EXTRA_INITIAL_TEXT, initialPrompt.trim());
+            }
             // Always replace any previous overlay conversation with a fresh one;
             // the overlay lives in its own task so this never touches the
             // launcher or the app underneath.
@@ -116,6 +143,10 @@ public final class AgentOverlayActivity extends Activity {
     protected void onCreate(@Nullable Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         voiceMode = getIntent() != null && getIntent().getBooleanExtra(EXTRA_OPEN_VOICE, false);
+        String prompted = getIntent() == null ? null
+                : getIntent().getStringExtra(EXTRA_INITIAL_TEXT);
+        initialText = prompted == null || prompted.trim().isEmpty() ? null : prompted.trim();
+        final boolean autoSend = initialText != null;
 
         Window window = getWindow();
         window.setBackgroundDrawableResource(android.R.color.transparent);
@@ -218,7 +249,7 @@ public final class AgentOverlayActivity extends Activity {
                     headerTitle.setText(labeled);
                 }
             });
-            if (!voiceMode) {
+            if (!voiceMode && !autoSend) {
                 input.requestFocus();
                 input.postDelayed(() -> {
                     if (isFinishing() || isDestroyed()) return;

@@ -1,10 +1,14 @@
 package com.cream.launcher;
 
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
+import android.animation.ValueAnimator;
 import android.app.KeyguardManager;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.SharedPreferences;
 import android.content.res.Configuration;
 import android.graphics.PixelFormat;
 import android.graphics.drawable.GradientDrawable;
@@ -23,26 +27,34 @@ import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.WindowManager;
 import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.animation.DecelerateInterpolator;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.TextView;
+import android.widget.Toast;
 
 /**
- * Floating dual-action dock replacing the old round star bubble.
+ * Floating two-button dock replacing the old round star bubble and the home
+ * drawer mic.
  *
- * <p>Top "语音": tap opens the floating voice conversation; on the launcher home
- * an upward vertical drag takes over the old mic gesture and pulls the chat-list
- * drawer open. Bottom "隐藏": tap temporarily hides the dock in the current
- * app/window only; it returns when the user switches to another app/window.
- * The whole dock can also be dragged directly anywhere within the screen and
- * remembers its normalized center across rotation.</p>
+ * <p>Top: a text-free tech voice icon. Long-press starts hold-to-talk and shows
+ * the old translucent arc sheet; release near the press sends voice, drag inside
+ * the arc opens text input, and drag outside cancels. Bottom: a text-free hide
+ * icon; tap temporarily hides the dock for the current app/window only and it
+ * returns after switching apps/windows.</p>
  *
- * <p>Background is a flat neutral solid color at 50% opacity (light: pure white,
- * dark: near-black), 8dp corners, with no elevation/shadow and no screen/content
- * sampling.</p>
+ * <p>The dock can be dragged anywhere on screen. On release it snaps to the
+ * nearest physical long edge, remembers its physical edge and along-edge
+ * fraction across rotation, and keeps that physical position when the display
+ * rotates (only the internal layout/icons turn). Its background is a flat 50%
+ * opacity neutral color (light: pure white, dark: near-black), 8dp corners, with
+ * no elevation/shadow and no screen/content sampling.</p>
  */
 final class AgentLauncherOverlay {
     private static final String TAG = "CreamAgentBubble";
+    private static final String PREFS = "cream_launcher";
+    private static final String PREF_ANCHORED = "agent_dock_snapped";
+    private static final String PREF_EDGE = "agent_dock_edge";
+    private static final String PREF_ALONG = "agent_dock_along";
     private static final int DOCK_SHORT_DP = 68;
     private static final int DOCK_LONG_DP = 128;
     private static final int DOCK_CORNER_DP = 8;
@@ -53,6 +65,8 @@ final class AgentLauncherOverlay {
     private static final int DOCK_DIVIDER_LIGHT = 0x26000000;
     private static final int DOCK_DIVIDER_DARK = 0x33FFFFFF;
     private static final int DOCK_ACCENT = 0xFFD95F3D;
+    private static final long VOICE_HOLD_DELAY_MS = 260L;
+    private static final long SNAP_DURATION_MS = 180L;
 
     private static final Handler main = new Handler(Looper.getMainLooper());
     private static CreamAccessibilityService service;
@@ -69,9 +83,37 @@ final class AgentLauncherOverlay {
     private static int touchSlop;
     private static float downRawX;
     private static float downRawY;
+    private static int startX;
+    private static int startY;
+    private static boolean dragging;
     private static boolean touchMoved;
-    private static boolean drawerDragActive;
+    private static boolean voiceHoldPending;
+    private static boolean voiceHoldLatched;
+    private static boolean voiceHolding;
+    private static View pressedView;
     private static String dismissedPackage = "";
+    private static ValueAnimator snapAnimator;
+    private static int snapTargetX;
+    private static int snapTargetY;
+
+    private static final AgentVoiceHoldOverlay.Host voiceHost = new AgentVoiceHoldOverlay.Host() {
+        @Override
+        public void onVoiceTextRequested() {
+            openTextConversation();
+        }
+
+        @Override
+        public void onVoiceTranscript(String text) {
+            openConversationWithText(text);
+        }
+
+        @Override
+        public void onVoiceError(String message) {
+            if (service != null && message != null && !message.isEmpty()) {
+                Toast.makeText(service, message, Toast.LENGTH_SHORT).show();
+            }
+        }
+    };
 
     private static final BroadcastReceiver screenReceiver = new BroadcastReceiver() {
         @Override
@@ -86,6 +128,8 @@ final class AgentLauncherOverlay {
         }
     };
 
+    private static final Runnable voiceHoldRunnable = AgentLauncherOverlay::onVoiceHoldTimeout;
+
     private AgentLauncherOverlay() {
     }
 
@@ -97,6 +141,9 @@ final class AgentLauncherOverlay {
         int[] frame = computeDockFrame(svc);
         widthPx = frame[0];
         heightPx = frame[1];
+        // The translucent recording sheet must go in before the dock so the
+        // dock always stays above it in z-order.
+        AgentVoiceHoldOverlay.attach(svc, voiceHost);
         if (!receiverRegistered) {
             try {
                 IntentFilter filter = new IntentFilter();
@@ -131,20 +178,35 @@ final class AgentLauncherOverlay {
         main.removeCallbacks(ownRecheckRunnable);
         main.post(() -> {
             hide();
+            AgentVoiceHoldOverlay.detach();
             service = null;
             wm = null;
             dock = null;
             lp = null;
             lastForeignPackage = "";
             dismissedPackage = "";
-            drawerDragActive = false;
+            voiceHoldPending = false;
+            voiceHoldLatched = false;
+            voiceHolding = false;
+            dragging = false;
             touchMoved = false;
+            pressedView = null;
         });
     }
 
     static void onConfigurationChanged() {
         main.post(() -> {
             if (service == null || wm == null) return;
+            cancelSnapAnimation();
+            main.removeCallbacks(voiceHoldRunnable);
+            voiceHoldPending = false;
+            voiceHoldLatched = false;
+            voiceHolding = false;
+            dragging = false;
+            touchMoved = false;
+            if (pressedView != null) pressedView.setAlpha(1f);
+            pressedView = null;
+            AgentVoiceHoldOverlay.cancelHold();
             refreshScreenMetrics(service);
             int[] frame = computeDockFrame(service);
             widthPx = frame[0];
@@ -318,10 +380,11 @@ final class AgentLauncherOverlay {
     }
 
     /**
-     * Forced anchor: midpoint of the physical long edge (natural right side).
-     * Rotation never moves the widget physically: ROTATION_90 keeps it on the
-     * same physical edge, now the logical top edge; ROTATION_270 logical bottom;
-     * ROTATION_180 logical left. Only the internal layout/icons/text adapt.
+     * Computes the dock frame. If never dragged, it uses the physical right
+     * long-edge midpoint. After a drag, the snapped physical edge (0 = natural
+     * left long edge, 1 = natural right long edge) and along-edge center
+     * fraction are mapped into the current logical rotation so the widget keeps
+     * the same physical position when the screen rotates.
      */
     private static int[] computeDockFrame(Context context) {
         int rotation = currentRotation(context);
@@ -330,22 +393,161 @@ final class AgentLauncherOverlay {
         int longSide = dp(context, DOCK_LONG_DP);
         int w = landscape ? longSide : shortSide;
         int h = landscape ? shortSide : longSide;
+        SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        if (!prefs.getBoolean(PREF_ANCHORED, false)) {
+            int x;
+            int y;
+            if (rotation == Surface.ROTATION_90) {
+                x = Math.max(0, (screenW - w) / 2);
+                y = 0;
+            } else if (rotation == Surface.ROTATION_180) {
+                x = 0;
+                y = Math.max(0, (screenH - h) / 2);
+            } else if (rotation == Surface.ROTATION_270) {
+                x = Math.max(0, (screenW - w) / 2);
+                y = Math.max(0, screenH - h);
+            } else {
+                x = Math.max(0, screenW - w);
+                y = Math.max(0, (screenH - h) / 2);
+            }
+            return new int[]{w, h, x, y};
+        }
+        int edge = clamp(prefs.getInt(PREF_EDGE, 1), 0, 1);
+        float along = clampFloat(prefs.getFloat(PREF_ALONG, 0.5f), 0f, 1f);
         int x;
         int y;
         if (rotation == Surface.ROTATION_90) {
-            x = Math.max(0, (screenW - w) / 2);
-            y = 0;
-        } else if (rotation == Surface.ROTATION_180) {
-            x = 0;
-            y = Math.max(0, (screenH - h) / 2);
+            y = edge == 1 ? 0 : Math.max(0, screenH - h);
+            x = Math.round(along * screenW - w / 2f);
         } else if (rotation == Surface.ROTATION_270) {
-            x = Math.max(0, (screenW - w) / 2);
-            y = Math.max(0, screenH - h);
+            y = edge == 1 ? Math.max(0, screenH - h) : 0;
+            x = Math.round((1f - along) * screenW - w / 2f);
+        } else if (rotation == Surface.ROTATION_180) {
+            x = edge == 1 ? 0 : Math.max(0, screenW - w);
+            y = Math.round((1f - along) * screenH - h / 2f);
         } else {
-            x = Math.max(0, screenW - w);
-            y = Math.max(0, (screenH - h) / 2);
+            x = edge == 1 ? Math.max(0, screenW - w) : 0;
+            y = Math.round(along * screenH - h / 2f);
         }
+        x = clamp(x, 0, Math.max(0, screenW - w));
+        y = clamp(y, 0, Math.max(0, screenH - h));
         return new int[]{w, h, x, y};
+    }
+
+    private static void saveSnappedAnchor(int x, int y, int rotation, int w, int h) {
+        if (service == null) return;
+        float cx = x + w / 2f;
+        float cy = y + h / 2f;
+        int edge;
+        float along;
+        if (rotation == Surface.ROTATION_90) {
+            edge = cy <= screenH / 2f ? 1 : 0;
+            along = cx / Math.max(1, screenW);
+        } else if (rotation == Surface.ROTATION_270) {
+            edge = cy >= screenH / 2f ? 1 : 0;
+            along = 1f - cx / Math.max(1, screenW);
+        } else if (rotation == Surface.ROTATION_180) {
+            edge = cx <= screenW / 2f ? 1 : 0;
+            along = 1f - cy / Math.max(1, screenH);
+        } else {
+            edge = cx <= screenW / 2f ? 0 : 1;
+            along = cy / Math.max(1, screenH);
+        }
+        service.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                .putBoolean(PREF_ANCHORED, true)
+                .putInt(PREF_EDGE, edge)
+                .putFloat(PREF_ALONG, clampFloat(along, 0f, 1f))
+                .apply();
+    }
+
+    private static void cancelSnapAnimation() {
+        ValueAnimator animator = snapAnimator;
+        snapAnimator = null;
+        if (animator != null) {
+            try {
+                animator.cancel();
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    private static void finishSnapIfRunning() {
+        if (snapAnimator == null) return;
+        cancelSnapAnimation();
+        if (lp != null && wm != null && dock != null) {
+            lp.x = snapTargetX;
+            lp.y = snapTargetY;
+            try {
+                wm.updateViewLayout(dock, lp);
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    private static void snapDockToNearestLongEdge() {
+        if (service == null || wm == null || dock == null || lp == null) return;
+        cancelSnapAnimation();
+        int rotation = currentRotation(service);
+        boolean landscape = rotation == Surface.ROTATION_90 || rotation == Surface.ROTATION_270;
+        float cx = lp.x + widthPx / 2f;
+        float cy = lp.y + heightPx / 2f;
+        int targetX = lp.x;
+        int targetY = lp.y;
+        if (landscape) {
+            boolean top = cy <= screenH / 2f;
+            targetY = top ? 0 : Math.max(0, screenH - heightPx);
+            targetX = clamp(lp.x, 0, Math.max(0, screenW - widthPx));
+        } else {
+            boolean left = cx <= screenW / 2f;
+            targetX = left ? 0 : Math.max(0, screenW - widthPx);
+            targetY = clamp(lp.y, 0, Math.max(0, screenH - heightPx));
+        }
+        saveSnappedAnchor(targetX, targetY, rotation, widthPx, heightPx);
+        final int fromX = lp.x;
+        final int fromY = lp.y;
+        final int toX = targetX;
+        final int toY = targetY;
+        if (fromX == toX && fromY == toY) {
+            lp.x = toX;
+            lp.y = toY;
+            try {
+                wm.updateViewLayout(dock, lp);
+            } catch (Exception ignored) {
+            }
+            return;
+        }
+        snapTargetX = toX;
+        snapTargetY = toY;
+        ValueAnimator animator = ValueAnimator.ofFloat(0f, 1f);
+        animator.setDuration(SNAP_DURATION_MS);
+        animator.setInterpolator(new DecelerateInterpolator());
+        animator.addUpdateListener(a -> {
+            if (wm == null || dock == null || lp == null) return;
+            float t = a.getAnimatedFraction();
+            lp.x = Math.round(fromX + (toX - fromX) * t);
+            lp.y = Math.round(fromY + (toY - fromY) * t);
+            try {
+                wm.updateViewLayout(dock, lp);
+            } catch (Exception ignored) {
+            }
+        });
+        animator.addListener(new AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationEnd(Animator animation) {
+                if (snapAnimator != animation) return;
+                snapAnimator = null;
+                if (wm != null && dock != null && lp != null) {
+                    lp.x = toX;
+                    lp.y = toY;
+                    try {
+                        wm.updateViewLayout(dock, lp);
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+        });
+        snapAnimator = animator;
+        animator.start();
     }
 
     private static void applyDockLayoutOrientation(View root) {
@@ -356,20 +558,20 @@ final class AgentLauncherOverlay {
         LinearLayout content = root.findViewById(R.id.agent_dock_content);
         View voice = root.findViewById(R.id.agent_dock_voice);
         View divider = root.findViewById(R.id.agent_dock_divider);
-        View text = root.findViewById(R.id.agent_dock_text);
-        if (content == null || voice == null || divider == null || text == null) return;
+        View hide = root.findViewById(R.id.agent_dock_hide);
+        if (content == null || voice == null || divider == null || hide == null) return;
         content.setOrientation(landscape
                 ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
         LinearLayout.LayoutParams voiceLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
-        LinearLayout.LayoutParams textLp = new LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams hideLp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
         LinearLayout.LayoutParams divLp;
         if (landscape) {
             voiceLp.width = 0;
             voiceLp.height = LinearLayout.LayoutParams.MATCH_PARENT;
-            textLp.width = 0;
-            textLp.height = LinearLayout.LayoutParams.MATCH_PARENT;
+            hideLp.width = 0;
+            hideLp.height = LinearLayout.LayoutParams.MATCH_PARENT;
             divLp = new LinearLayout.LayoutParams(dp(service, 1), dp(service, 32));
             divLp.gravity = Gravity.CENTER_VERTICAL;
         } else {
@@ -380,9 +582,9 @@ final class AgentLauncherOverlay {
         if (voiceFirst) {
             content.addView(voice, voiceLp);
             content.addView(divider, divLp);
-            content.addView(text, textLp);
+            content.addView(hide, hideLp);
         } else {
-            content.addView(text, textLp);
+            content.addView(hide, hideLp);
             content.addView(divider, divLp);
             content.addView(voice, voiceLp);
         }
@@ -404,14 +606,10 @@ final class AgentLauncherOverlay {
             root.setBackground(bg);
         } catch (Throwable ignored) {
         }
-        ImageView mic = root.findViewById(R.id.agent_dock_mic_icon);
-        if (mic != null) mic.setColorFilter(DOCK_ACCENT);
-        ImageView hide = root.findViewById(R.id.agent_dock_text_icon);
-        if (hide != null) hide.setColorFilter(fgColor);
-        TextView voiceLabel = root.findViewById(R.id.agent_dock_voice_label);
-        if (voiceLabel != null) voiceLabel.setTextColor(fgColor);
-        TextView hideLabel = root.findViewById(R.id.agent_dock_text_label);
-        if (hideLabel != null) hideLabel.setTextColor(fgColor);
+        ImageView voiceIcon = root.findViewById(R.id.agent_dock_voice_icon);
+        if (voiceIcon != null) voiceIcon.setColorFilter(DOCK_ACCENT);
+        ImageView hideIcon = root.findViewById(R.id.agent_dock_hide_icon);
+        if (hideIcon != null) hideIcon.setColorFilter(fgColor);
         View divider = root.findViewById(R.id.agent_dock_divider);
         if (divider != null) divider.setBackgroundColor(dividerColor);
     }
@@ -419,6 +617,7 @@ final class AgentLauncherOverlay {
     private static void show() {
         if (service == null || wm == null || added || isLocked(service)) return;
         if (LiveAgentSession.isSessionActive()) return;
+        AgentVoiceHoldOverlay.ensureLayer();
         if (dock == null) dock = buildDock(service);
         if (dock == null) return;
         refreshScreenMetrics(service);
@@ -453,6 +652,16 @@ final class AgentLauncherOverlay {
     }
 
     private static void hide() {
+        cancelSnapAnimation();
+        main.removeCallbacks(voiceHoldRunnable);
+        voiceHoldPending = false;
+        voiceHoldLatched = false;
+        voiceHolding = false;
+        dragging = false;
+        touchMoved = false;
+        if (pressedView != null) pressedView.setAlpha(1f);
+        pressedView = null;
+        AgentVoiceHoldOverlay.cancelHold();
         if (!added) return;
         try {
             if (wm != null && dock != null) wm.removeView(dock);
@@ -468,7 +677,7 @@ final class AgentLauncherOverlay {
             attachDockTouch(root, 0);
             View voice = root.findViewById(R.id.agent_dock_voice);
             if (voice != null) attachDockTouch(voice, 1);
-            View hide = root.findViewById(R.id.agent_dock_text);
+            View hide = root.findViewById(R.id.agent_dock_hide);
             if (hide != null) attachDockTouch(hide, 2);
             return root;
         } catch (Exception error) {
@@ -483,50 +692,95 @@ final class AgentLauncherOverlay {
             if (lp == null || wm == null) return false;
             switch (event.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
+                    finishSnapIfRunning();
                     downRawX = event.getRawX();
                     downRawY = event.getRawY();
+                    startX = lp.x;
+                    startY = lp.y;
+                    dragging = false;
                     touchMoved = false;
-                    drawerDragActive = false;
+                    voiceHolding = false;
+                    voiceHoldLatched = false;
+                    voiceHoldPending = false;
+                    main.removeCallbacks(voiceHoldRunnable);
+                    pressedView = v;
+                    v.animate().cancel();
                     v.setAlpha(0.82f);
+                    if (action == 1) {
+                        voiceHoldPending = true;
+                        main.postDelayed(voiceHoldRunnable, VOICE_HOLD_DELAY_MS);
+                    }
                     return true;
                 case MotionEvent.ACTION_MOVE: {
-                    float dx = event.getRawX() - downRawX;
-                    float dy = event.getRawY() - downRawY;
-                    if (drawerDragActive) {
-                        MainActivity.dragFloatingDockDrawer(event);
+                    float rawX = event.getRawX();
+                    float rawY = event.getRawY();
+                    float dx = rawX - downRawX;
+                    float dy = rawY - downRawY;
+                    if (voiceHolding) {
+                        AgentVoiceHoldOverlay.updateZone(downRawX, downRawY, rawX, rawY);
                         return true;
                     }
-                    if (!touchMoved && (Math.abs(dx) > touchSlop || Math.abs(dy) > touchSlop)) {
-                        touchMoved = true;
-                        if (action == 1 && dy < -touchSlop && Math.abs(dy) > Math.abs(dx) * 1.15f
-                                && MainActivity.startFloatingDockDrawerDrag(downRawX, downRawY)) {
-                            drawerDragActive = true;
-                            v.setAlpha(1f);
-                            MainActivity.dragFloatingDockDrawer(event);
+                    if (voiceHoldPending) {
+                        if (Math.abs(dx) > touchSlop || Math.abs(dy) > touchSlop) {
+                            voiceHoldPending = false;
+                            main.removeCallbacks(voiceHoldRunnable);
+                        } else {
                             return true;
                         }
                     }
-                    // The dock is forced onto the physical long edge; it cannot be moved by dragging.
+                    if (voiceHoldLatched) return true;
+                    if (!touchMoved && (Math.abs(dx) > touchSlop || Math.abs(dy) > touchSlop)) {
+                        touchMoved = true;
+                        dragging = true;
+                        if (pressedView != null) pressedView.setAlpha(1f);
+                    }
+                    if (dragging) {
+                        lp.x = clamp(startX + Math.round(dx), 0, Math.max(0, screenW - widthPx));
+                        lp.y = clamp(startY + Math.round(dy), 0, Math.max(0, screenH - heightPx));
+                        try {
+                            wm.updateViewLayout(dock, lp);
+                        } catch (Exception ignored) {
+                        }
+                    }
                     return true;
                 }
                 case MotionEvent.ACTION_UP:
-                    v.setAlpha(1f);
-                    if (drawerDragActive) {
-                        drawerDragActive = false;
-                        MainActivity.endFloatingDockDrawerDrag(event);
+                    if (pressedView != null) pressedView.setAlpha(1f);
+                    if (voiceHoldPending) {
+                        voiceHoldPending = false;
+                        main.removeCallbacks(voiceHoldRunnable);
+                    }
+                    if (voiceHolding) {
+                        voiceHolding = false;
+                        AgentVoiceHoldOverlay.finishFromTouch(downRawX, downRawY,
+                                event.getRawX(), event.getRawY(), false);
                         return true;
                     }
-                    if (!touchMoved) {
+                    if (voiceHoldLatched) {
+                        voiceHoldLatched = false;
+                        return true;
+                    }
+                    if (dragging) {
+                        dragging = false;
+                        snapDockToNearestLongEdge();
+                        return true;
+                    }
+                    if (!touchMoved && action == 2) {
                         v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
-                        if (action == 1) openVoiceConversation();
-                        else if (action == 2) dismissForCurrentApp();
+                        dismissForCurrentApp();
                     }
                     return true;
                 case MotionEvent.ACTION_CANCEL:
-                    v.setAlpha(1f);
-                    if (drawerDragActive) {
-                        drawerDragActive = false;
-                        MainActivity.endFloatingDockDrawerDrag(event);
+                    if (pressedView != null) pressedView.setAlpha(1f);
+                    main.removeCallbacks(voiceHoldRunnable);
+                    voiceHoldPending = false;
+                    boolean wasHolding = voiceHolding;
+                    voiceHolding = false;
+                    voiceHoldLatched = false;
+                    if (wasHolding) AgentVoiceHoldOverlay.cancelHold();
+                    if (dragging) {
+                        dragging = false;
+                        snapDockToNearestLongEdge();
                     }
                     return true;
                 default:
@@ -535,10 +789,43 @@ final class AgentLauncherOverlay {
         });
     }
 
+    private static void onVoiceHoldTimeout() {
+        if (!voiceHoldPending || dragging || touchMoved || voiceHolding) return;
+        voiceHoldPending = false;
+        voiceHoldLatched = true;
+        int result = AgentVoiceHoldOverlay.startHold();
+        if (result == AgentVoiceHoldOverlay.START_OK) {
+            voiceHolding = true;
+            if (pressedView != null) {
+                pressedView.setAlpha(1f);
+                pressedView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+            }
+        } else if (result == AgentVoiceHoldOverlay.START_NEED_PERMISSION) {
+            if (pressedView != null) pressedView.setAlpha(1f);
+            openVoiceConversation();
+        } else if (pressedView != null) {
+            pressedView.setAlpha(1f);
+        }
+    }
+
     private static void openVoiceConversation() {
         if (service == null) return;
         hide();
         AgentOverlayActivity.openVoice(service);
+    }
+
+    private static void openTextConversation() {
+        if (service == null) return;
+        hide();
+        AgentOverlayActivity.open(service);
+    }
+
+    private static void openConversationWithText(String text) {
+        if (service == null) return;
+        String prompt = text == null ? "" : text.trim();
+        if (prompt.isEmpty()) return;
+        hide();
+        AgentOverlayActivity.openWithText(service, prompt);
     }
 
     private static void dismissForCurrentApp() {
@@ -552,6 +839,14 @@ final class AgentLauncherOverlay {
         if (current.equals(service.getPackageName()) && !isOwnHomeForeground()) return;
         dismissedPackage = current;
         hide();
+    }
+
+    private static float clampFloat(float value, float min, float max) {
+        return Math.max(min, Math.min(max, value));
+    }
+
+    private static int clamp(int value, int min, int max) {
+        return Math.max(min, Math.min(max, value));
     }
 
     private static int dp(Context context, float value) {

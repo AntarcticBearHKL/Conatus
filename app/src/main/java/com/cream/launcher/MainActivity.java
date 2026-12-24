@@ -1612,40 +1612,6 @@ public class MainActivity extends Activity implements LifecycleOwner {
     }
 
     // ------------------------------------------------------------------
-    // Chat drawer drag takeover from the floating dock mic
-    // ------------------------------------------------------------------
-
-    /** Called by the floating dock's mic drag when the launcher home is in front. */
-    static boolean startFloatingDockDrawerDrag(float rawX, float rawY) {
-        MainActivity activity = current();
-        if (activity == null || !activity.activityResumed) return false;
-        if (activity.toolsOpen || activity.openTask != null || activity.surfaceFullOpen
-                || activity.internalPageOpen || activity.root == null
-                || activity.root.getProgress() > 0.01f) {
-            return false;
-        }
-        if (activity.detailSheet != null && activity.detailSheet.isShowing()) return false;
-        HomeDrawer drawer = activity.homeDrawer;
-        if (drawer == null || !drawer.isMicInteractive() || !drawer.canStartMicDrag()) return false;
-        drawer.startDragFrom(rawX, rawY);
-        return true;
-    }
-
-    static void dragFloatingDockDrawer(MotionEvent event) {
-        MainActivity activity = current();
-        if (activity != null && activity.homeDrawer != null) {
-            activity.homeDrawer.drag(event);
-        }
-    }
-
-    static void endFloatingDockDrawerDrag(MotionEvent event) {
-        MainActivity activity = current();
-        if (activity != null && activity.homeDrawer != null) {
-            activity.homeDrawer.endDragFromMic(event);
-        }
-    }
-
-    // ------------------------------------------------------------------
     // Notifications
     // ------------------------------------------------------------------
 
