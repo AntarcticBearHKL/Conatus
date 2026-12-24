@@ -772,17 +772,24 @@ public final class AgendaHomeView extends FrameLayout {
         final TextView dateView;
         final TextView weekdayView;
         final TextView weatherView;
+        final LinearLayout compactRow;
         final TextView compactDate;
+        final TextView compactWeekday;
+        final TextView compactWeather;
 
         HeaderHolder(LinearLayout wrapper, LinearLayout fullHead, TextView dateView,
-                     TextView weekdayView, TextView weatherView, TextView compactDate) {
+                     TextView weekdayView, TextView weatherView, LinearLayout compactRow,
+                     TextView compactDate, TextView compactWeekday, TextView compactWeather) {
             super(wrapper);
             this.wrapper = wrapper;
             this.fullHead = fullHead;
             this.dateView = dateView;
             this.weekdayView = weekdayView;
             this.weatherView = weatherView;
+            this.compactRow = compactRow;
             this.compactDate = compactDate;
+            this.compactWeekday = compactWeekday;
+            this.compactWeather = compactWeather;
         }
     }
 
@@ -934,17 +941,56 @@ public final class AgendaHomeView extends FrameLayout {
         wrapper.addView(head, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(78)));
 
-        // Empty future days collapse to the compact faded numeral from v4.
+        // Empty future days stay compact but still show weekday + weather.
+        LinearLayout compactRow = new LinearLayout(getContext());
+        compactRow.setOrientation(LinearLayout.HORIZONTAL);
+        compactRow.setGravity(Gravity.CENTER_VERTICAL);
+        compactRow.setBaselineAligned(false);
+        compactRow.setPadding(dp(22), dp(4), dp(22), dp(4));
+
         TextView compactDate = new TextView(getContext());
         compactDate.setTextSize(TypedValue.COMPLEX_UNIT_SP, 40f);
         compactDate.setTypeface(FONT_HEAD);
         compactDate.setIncludeFontPadding(false);
         compactDate.setLetterSpacing(-0.045f);
         compactDate.setTextColor(0xFFC9C0B4);
-        compactDate.setPadding(dp(22), 0, dp(22), 0);
-        wrapper.addView(compactDate, new LinearLayout.LayoutParams(
+        compactDate.setGravity(Gravity.CENTER_VERTICAL);
+        compactRow.addView(compactDate, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        View compactSpacer = new View(getContext());
+        compactRow.addView(compactSpacer, new LinearLayout.LayoutParams(0, 1, 1f));
+
+        LinearLayout compactMeta = new LinearLayout(getContext());
+        compactMeta.setOrientation(LinearLayout.VERTICAL);
+        compactMeta.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        compactMeta.setPadding(0, 0, dp(2), 0);
+
+        TextView compactWeekday = new TextView(getContext());
+        compactWeekday.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        compactWeekday.setTypeface(FONT_BOLD);
+        compactWeekday.setIncludeFontPadding(false);
+        compactWeekday.setLetterSpacing(0.01f);
+        compactWeekday.setTextColor(0xFF9F968A);
+        compactMeta.addView(compactWeekday, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        TextView compactWeather = new TextView(getContext());
+        compactWeather.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
+        compactWeather.setTypeface(FONT_REGULAR);
+        compactWeather.setIncludeFontPadding(false);
+        compactWeather.setTextColor(0xFFB0A79B);
+        LinearLayout.LayoutParams compactWeatherLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        compactWeatherLp.topMargin = dp(3);
+        compactMeta.addView(compactWeather, compactWeatherLp);
+
+        compactRow.addView(compactMeta, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        wrapper.addView(compactRow, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        return new HeaderHolder(wrapper, head, dateView, weekdayView, weatherView, compactDate);
+        return new HeaderHolder(wrapper, head, dateView, weekdayView, weatherView,
+                compactRow, compactDate, compactWeekday, compactWeather);
     }
 
     private static boolean isCompactFutureDay(@Nullable AgendaFeed.Day day) {
@@ -958,19 +1004,18 @@ public final class AgendaHomeView extends FrameLayout {
         int stickyTop = sticky ? topBandHeight : 0;
         if (isCompactFutureDay(day)) {
             holder.fullHead.setVisibility(View.GONE);
-            holder.compactDate.setVisibility(View.VISIBLE);
+            holder.compactRow.setVisibility(View.VISIBLE);
             holder.compactDate.setText(String.valueOf(day.dayOfMonth));
-            holder.wrapper.setPadding(0, stickyTop + dp(4), 0, dp(4));
+            bindDayMeta(holder.compactWeekday, holder.compactWeather, day);
+            holder.wrapper.setPadding(0, stickyTop, 0, !sticky && row.sectionEnd ? dp(2) : 0);
             return;
         }
-        holder.compactDate.setVisibility(View.GONE);
+        holder.compactRow.setVisibility(View.GONE);
         holder.fullHead.setVisibility(View.VISIBLE);
         int bottomPadding = dp(4) + (!sticky && row.sectionEnd ? dp(10) : 0);
         holder.wrapper.setPadding(0, stickyTop + dp(5), 0, bottomPadding);
         holder.dateView.setText(String.valueOf(day.dayOfMonth));
-        String weekday = day.weekday == null ? "" : day.weekday.trim();
-        holder.weekdayView.setText(weekday);
-        holder.weekdayView.setVisibility(weekday.isEmpty() ? View.GONE : View.VISIBLE);
+        bindDayMeta(holder.weekdayView, holder.weatherView, day);
         if (day.today) {
             holder.dateView.setTextColor(COLOR_CORAL);
             holder.weekdayView.setTextColor(COLOR_INK);
@@ -980,12 +1025,16 @@ public final class AgendaHomeView extends FrameLayout {
             holder.weekdayView.setTextColor(0xFFB7AEA2);
             holder.weatherView.setTextColor(0xFFB7AEA2);
         }
-        if (day.weather == null || day.weather.trim().isEmpty()) {
-            holder.weatherView.setVisibility(View.GONE);
-        } else {
-            holder.weatherView.setVisibility(View.VISIBLE);
-            holder.weatherView.setText(day.weather);
-        }
+    }
+
+    private static void bindDayMeta(TextView weekdayView, TextView weatherView,
+                                    AgendaFeed.Day day) {
+        String weekday = day.weekday == null ? "" : day.weekday.trim();
+        weekdayView.setText(weekday);
+        weekdayView.setVisibility(weekday.isEmpty() ? View.GONE : View.VISIBLE);
+        String weather = day.weather == null ? "" : day.weather.trim();
+        weatherView.setText(weather);
+        weatherView.setVisibility(weather.isEmpty() ? View.GONE : View.VISIBLE);
     }
 
     // ------------------------------------------------------------------

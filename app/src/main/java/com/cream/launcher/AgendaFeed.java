@@ -98,39 +98,27 @@ final class AgendaFeed {
         LocalDate maxDate = today.plusDays(5);
         List<Item> candidates = new ArrayList<>();
 
-        // 1. To-dos: one checklist card per creation day with the actual items
-        //    inline on the home timeline; the full list stays in the TODO page.
+        // 1. To-dos: one checklist card pinned to the top of today, no matter
+        //    when each item was created; the full list stays in the TODO page.
         if (store != null) {
-            TreeMap<LocalDate, List<MiniAppStore.Todo>> todoGroups = new TreeMap<>();
+            List<MiniAppStore.Todo> todos = new ArrayList<>();
             for (MiniAppStore.Todo todo : store.todos()) {
                 if (todo == null || todo.text == null || todo.text.trim().isEmpty()) continue;
-                LocalDate date = dateOf(todo.created, zone);
-                if (date == null || date.isBefore(minDate) || date.isAfter(maxDate)) {
-                    continue;
-                }
-                List<MiniAppStore.Todo> group = todoGroups.get(date);
-                if (group == null) {
-                    group = new ArrayList<>();
-                    todoGroups.put(date, group);
-                }
-                group.add(todo);
+                todos.add(todo);
             }
-            for (Map.Entry<LocalDate, List<MiniAppStore.Todo>> summary : todoGroups.entrySet()) {
-                List<MiniAppStore.Todo> group = summary.getValue();
-                if (group == null || group.isEmpty()) continue;
-                int count = group.size();
+            if (!todos.isEmpty()) {
                 Item item = new Item();
                 item.kind = KIND_TODO;
-                item.id = "todo-summary:" + summary.getKey();
-                item.date = summary.getKey();
+                item.id = "todo-summary:" + today;
+                item.date = today;
                 item.allDay = true;
                 item.sortTime = 0L;
                 item.label = "TODO";
-                item.title = count + " 条待办";
+                item.title = todos.size() + " 条待办";
                 item.meta = "待办";
                 item.todoSummary = true;
-                item.groupCount = count;
-                item.groupedTodos = new ArrayList<>(group);
+                item.groupCount = todos.size();
+                item.groupedTodos = todos;
                 candidates.add(item);
             }
 
