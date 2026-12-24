@@ -6,7 +6,7 @@
     android:background="@drawable/agent_dock_bg"
     android:clickable="true"
     android:clipToOutline="true"
-    android:contentDescription="棱跃悬浮工具条：语音提问、文字对话"
+    android:contentDescription="棱跃悬浮工具条：语音提问、暂时隐藏"
     android:elevation="12dp">
 
     <ImageView
@@ -68,7 +68,7 @@
             android:layout_height="0dp"
             android:layout_weight="1"
             android:clickable="true"
-            android:contentDescription="文字对话"
+            android:contentDescription="暂时隐藏悬浮窗，切换应用后恢复"
             android:focusable="true"
             android:gravity="center"
             android:orientation="vertical">
@@ -78,7 +78,7 @@
                 android:layout_width="24dp"
                 android:layout_height="24dp"
                 android:contentDescription="@null"
-                android:src="@drawable/ic_chat" />
+                android:src="@drawable/ic_hide" />
 
             <TextView
                 android:id="@+id/agent_dock_text_label"
@@ -88,7 +88,7 @@
                 android:fontFamily="@font/alibaba_puhuiti_bold"
                 android:includeFontPadding="false"
                 android:singleLine="true"
-                android:text="文字"
+                android:text="隐藏"
                 android:textColor="#FF262626"
                 android:textSize="12sp" />
         </LinearLayout>

@@ -197,10 +197,6 @@ public class MainActivity extends Activity implements LifecycleOwner {
 
     // Voice
     @Nullable
-    private VoiceInput homeVoiceInput;
-    private float micDownRawX;
-    private float micDownRawY;
-    private boolean micDrawerDrag;
     private boolean touchInProgress;
 
     // Permissions
@@ -400,7 +396,6 @@ public class MainActivity extends Activity implements LifecycleOwner {
         setupGlyph();
         setupNotifications();
         setupAgentHost();
-        setupVoice();
         setupTools();
         threadStore = new AgentThreadStore(this);
         AgentRuntime.get(this).addListener(runtimeListener);
@@ -1617,105 +1612,37 @@ public class MainActivity extends Activity implements LifecycleOwner {
     }
 
     // ------------------------------------------------------------------
-    // Voice input (mic in the frosted dock)
+    // Chat drawer drag takeover from the floating dock mic
     // ------------------------------------------------------------------
 
-    private void setupVoice() {
-        homeVoiceInput = new VoiceInput(this, new VoiceInput.Listener() {
-            @Override
-            public void onState(int state) {
-                if (homeDrawer != null) homeDrawer.setMicState(state);
-            }
+    /** Called by the floating dock's mic drag when the launcher home is in front. */
+    static boolean startFloatingDockDrawerDrag(float rawX, float rawY) {
+        MainActivity activity = current();
+        if (activity == null || !activity.activityResumed) return false;
+        if (activity.toolsOpen || activity.openTask != null || activity.surfaceFullOpen
+                || activity.internalPageOpen || activity.root == null
+                || activity.root.getProgress() > 0.01f) {
+            return false;
+        }
+        if (activity.detailSheet != null && activity.detailSheet.isShowing()) return false;
+        HomeDrawer drawer = activity.homeDrawer;
+        if (drawer == null || !drawer.isMicInteractive() || !drawer.canStartMicDrag()) return false;
+        drawer.startDragFrom(rawX, rawY);
+        return true;
+    }
 
-            @Override
-            public void onTranscript(String text) {
-                if (isFinishing() || isDestroyed()) return;
-                if (text == null || text.trim().isEmpty()) return;
-                createTask(text);
-            }
+    static void dragFloatingDockDrawer(MotionEvent event) {
+        MainActivity activity = current();
+        if (activity != null && activity.homeDrawer != null) {
+            activity.homeDrawer.drag(event);
+        }
+    }
 
-            @Override
-            public void onError(String message) {
-                if (message != null && !message.isEmpty()) {
-                    Toast.makeText(MainActivity.this, message, Toast.LENGTH_SHORT).show();
-                }
-            }
-        });
-        if (homeDrawer == null) return;
-        final int micSwipeSlop = ViewConfiguration.get(this).getScaledTouchSlop();
-        homeDrawer.getMicButton().setOnTouchListener((view, event) -> {
-            switch (event.getActionMasked()) {
-                case MotionEvent.ACTION_DOWN:
-                    if (toolsOpen || openTask != null || surfaceFullOpen || root == null
-                            || root.getProgress() > 0.01f || homeVoiceInput == null
-                            || !homeDrawer.isMicInteractive()) {
-                        return false;
-                    }
-                    if (detailSheet != null && detailSheet.isShowing()) return false;
-                    micDrawerDrag = false;
-                    micDownRawX = event.getRawX();
-                    micDownRawY = event.getRawY();
-                    if (homeVoiceInput.getState() != VoiceInput.STATE_IDLE) return true;
-                    ProviderStore.Config voiceProvider =
-                            ProviderStore.active(this, ProviderStore.MODE_AR);
-                    if (voiceProvider == null || !voiceProvider.usable()) {
-                        Toast.makeText(this, "未配置 AR Provider，请先在 设置 → AR Provider 中配置",
-                                Toast.LENGTH_SHORT).show();
-                        return true;
-                    }
-                    if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
-                            != PackageManager.PERMISSION_GRANTED) {
-                        requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO},
-                                REQUEST_AUDIO_PERMISSION);
-                        return true;
-                    }
-                    if (!homeVoiceInput.start()) {
-                        Toast.makeText(this, "麦克风不可用", Toast.LENGTH_SHORT).show();
-                        return true;
-                    }
-                    view.animate().scaleX(1.06f).scaleY(1.06f).setDuration(140L).start();
-                    return true;
-                case MotionEvent.ACTION_MOVE:
-                    if (micDrawerDrag) {
-                        homeDrawer.drag(event);
-                        return true;
-                    }
-                    if (homeDrawer.canStartMicDrag()) {
-                        float dx = event.getRawX() - micDownRawX;
-                        float dy = event.getRawY() - micDownRawY;
-                        if (dy < -micSwipeSlop && Math.abs(dy) > Math.abs(dx) * 1.15f) {
-                            micDrawerDrag = true;
-                            view.animate().cancel();
-                            if (homeVoiceInput != null) homeVoiceInput.cancel();
-                            homeDrawer.startDragFrom(micDownRawX, micDownRawY);
-                            homeDrawer.drag(event);
-                        }
-                    }
-                    return true;
-                case MotionEvent.ACTION_UP:
-                    if (micDrawerDrag) {
-                        micDrawerDrag = false;
-                        view.animate().cancel();
-                        homeDrawer.endDragFromMic(event);
-                        return true;
-                    }
-                    view.animate().scaleX(1f).scaleY(1f).setDuration(120L).start();
-                    if (homeVoiceInput != null) homeVoiceInput.stopAndTranscribe();
-                    return true;
-                case MotionEvent.ACTION_CANCEL:
-                    if (micDrawerDrag) {
-                        micDrawerDrag = false;
-                        view.animate().cancel();
-                        homeDrawer.endDragFromMic(event);
-                        return true;
-                    }
-                    view.animate().scaleX(1f).scaleY(1f).setDuration(120L).start();
-                    if (homeVoiceInput != null) homeVoiceInput.cancel();
-                    return true;
-                default:
-                    return true;
-            }
-        });
+    static void endFloatingDockDrawerDrag(MotionEvent event) {
+        MainActivity activity = current();
+        if (activity != null && activity.homeDrawer != null) {
+            activity.homeDrawer.endDragFromMic(event);
+        }
     }
 
     // ------------------------------------------------------------------
@@ -2117,7 +2044,7 @@ public class MainActivity extends Activity implements LifecycleOwner {
     /** After a quiet period on the home screen, bring the agenda back to today. */
     private void onIdleTimeout() {
         if (isFinishing() || isDestroyed() || !activityResumed) return;
-        if (touchInProgress || (homeVoiceInput != null && homeVoiceInput.isRecording())) {
+        if (touchInProgress) {
             armIdleReturn();
             return;
         }
@@ -2855,7 +2782,6 @@ public class MainActivity extends Activity implements LifecycleOwner {
         touchInProgress = false;
         mainHandler.removeCallbacks(clockRunnable);
         mainHandler.removeCallbacks(idleReturnRunnable);
-        if (homeVoiceInput != null && homeVoiceInput.isRecording()) homeVoiceInput.cancel();
         lifecycleRegistry.setCurrentState(Lifecycle.State.STARTED);
         AgentNotificationListener.setListener(null);
         if (launcherSessionOpen) {
@@ -2951,14 +2877,6 @@ public class MainActivity extends Activity implements LifecycleOwner {
             mainHandler.removeCallbacks(permissionCheckRunnable);
             mainHandler.postDelayed(permissionCheckRunnable, 700L);
             return;
-        }
-        if (requestCode == REQUEST_AUDIO_PERMISSION) {
-            if (grantResults.length > 0
-                    && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-                Toast.makeText(this, "权限已开启，按住麦克风说话", Toast.LENGTH_SHORT).show();
-            } else {
-                Toast.makeText(this, "没有麦克风权限", Toast.LENGTH_SHORT).show();
-            }
         }
     }
 

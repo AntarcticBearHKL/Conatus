@@ -41,10 +41,11 @@ import java.util.List;
 
 /**
  * The frosted bottom dock and its chat-list drawer. Closed, only the frosted
- * peek and the orange voice mic are visible. Swiping up (or tapping the peek)
- * drags the chat sheet up over the home screen; dragging down from the header
- * or the open peek, tapping the scrim or pressing back closes it. The sheet
- * backdrop is the blurred snapshot of the home agenda captured by
+ * peek is visible (the old orange voice mic was replaced by the global floating
+ * dock, whose mic can start the same upward drawer drag). Swiping up (or tapping
+ * the peek) drags the chat sheet up over the home screen; dragging down from the
+ * header or the open peek, tapping the scrim or pressing back closes it. The
+ * sheet backdrop is the blurred snapshot of the home agenda captured by
  * {@link AgendaHomeView}.
  */
 final class HomeDrawer extends FrameLayout {
@@ -99,9 +100,6 @@ final class HomeDrawer extends FrameLayout {
     private final RecyclerView list;
     private final TextView emptyView;
     private final TextView countBadge;
-    private final FrameLayout micButton;
-    private final ImageView micIcon;
-    private final LoadingDotsView micDots;
     private final ChatAdapter adapter = new ChatAdapter();
     private final List<ChatItem> chats = new ArrayList<>();
     private final int touchSlop;
@@ -308,40 +306,6 @@ final class HomeDrawer extends FrameLayout {
         content.addView(emptyView, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        micButton = new FrameLayout(context);
-        GradientDrawable micBg = new GradientDrawable();
-        micBg.setShape(GradientDrawable.OVAL);
-        micBg.setColor(COLOR_MIC);
-        micButton.setBackground(micBg);
-        // Keep the mic above the elevated drawer, but give it an empty outline
-        // so the elevation does not cast a drop shadow.
-        micButton.setOutlineProvider(new ViewOutlineProvider() {
-            @Override
-            public void getOutline(View view, Outline outline) {
-                outline.setEmpty();
-            }
-        });
-        micButton.setElevation(dp(24));
-        micButton.setClickable(true);
-        micButton.setFocusable(true);
-        micButton.setContentDescription("语音输入");
-        micIcon = new ImageView(context);
-        micIcon.setImageResource(R.drawable.ic_mic);
-        micIcon.setImageTintList(ColorStateList.valueOf(COLOR_WHITE));
-        int pad = dp(25);
-        micIcon.setPadding(pad, pad, pad, pad);
-        micIcon.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        micButton.addView(micIcon, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        micDots = new LoadingDotsView(context);
-        micDots.setDotColor(COLOR_WHITE);
-        micDots.setVisibility(View.GONE);
-        micButton.addView(micDots, new FrameLayout.LayoutParams(dp(44), dp(18), Gravity.CENTER));
-        FrameLayout.LayoutParams micLp = new FrameLayout.LayoutParams(
-                dp(78), dp(78), Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-        micLp.bottomMargin = Math.max(0, peekHeightPx - dp(53));
-        addView(micButton, micLp);
-
         applyMetrics();
         applyChatList();
     }
@@ -353,10 +317,6 @@ final class HomeDrawer extends FrameLayout {
     void setBackdrop(@Nullable Bitmap bitmap) {
         backdrop = bitmap;
         sheetBlur.setWindow(bitmap, sheetTopOnScreen(), screenHeight);
-    }
-
-    View getMicButton() {
-        return micButton;
     }
 
     boolean isMicInteractive() {
@@ -398,21 +358,6 @@ final class HomeDrawer extends FrameLayout {
         bottomInsetPx = newBottom;
         peekHeightPx = dp(PEEK_HEIGHT_DP) + bottomInsetPx;
         applyMetrics();
-    }
-
-    void setMicState(int state) {
-        if (state == VoiceInput.STATE_TRANSCRIBING) {
-            micIcon.setVisibility(View.GONE);
-            micDots.setVisibility(View.VISIBLE);
-            micDots.start();
-            return;
-        }
-        micDots.stop();
-        micDots.setVisibility(View.GONE);
-        micIcon.setVisibility(View.VISIBLE);
-        float scale = state == VoiceInput.STATE_RECORDING ? 1.08f : 1f;
-        micIcon.setScaleX(scale);
-        micIcon.setScaleY(scale);
     }
 
     void setChats(@Nullable List<ChatItem> items) {
@@ -538,12 +483,6 @@ final class HomeDrawer extends FrameLayout {
             shadowLp.height = shadowHeight;
             sheetShadow.setLayoutParams(shadowLp);
         }
-        FrameLayout.LayoutParams micLp = (FrameLayout.LayoutParams) micButton.getLayoutParams();
-        int micBottom = Math.max(0, peekHeightPx - dp(53));
-        if (micLp.bottomMargin != micBottom) {
-            micLp.bottomMargin = micBottom;
-            micButton.setLayoutParams(micLp);
-        }
         int listBottom = dp(34) + bottomInsetPx;
         if (list.getPaddingBottom() != listBottom) {
             list.setPadding(0, dp(8), 0, listBottom);
@@ -577,13 +516,6 @@ final class HomeDrawer extends FrameLayout {
             content.setImportantForAccessibility(contentAccessibility);
         }
 
-        micButton.setTranslationY(-travelPx * p);
-        float micScale = 1f - 0.28f * p;
-        micButton.setScaleX(micScale);
-        micButton.setScaleY(micScale);
-        micButton.setAlpha(Math.max(0f, Math.min(1f, 1f - p * 1.65f)));
-        int micVisibility = p > 0.62f ? View.INVISIBLE : View.VISIBLE;
-        if (micButton.getVisibility() != micVisibility) micButton.setVisibility(micVisibility);
     }
 
     // ------------------------------------------------------------------

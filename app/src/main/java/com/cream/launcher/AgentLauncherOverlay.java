@@ -81,6 +81,8 @@ final class AgentLauncherOverlay {
     private static int startX;
     private static int startY;
     private static boolean dragging;
+    private static boolean drawerDragActive;
+    private static String dismissedPackage = "";
 
     // Fixed pre-painted full-screen diffuse gradient (already Gaussian blurred),
     // sampled at the dock's current screen position into a small reusable bitmap.
@@ -159,6 +161,8 @@ final class AgentLauncherOverlay {
             lp = null;
             blurView = null;
             lastForeignPackage = "";
+            dismissedPackage = "";
+            drawerDragActive = false;
         });
     }
 
@@ -217,6 +221,14 @@ final class AgentLauncherOverlay {
                     hide();
                     return;
                 }
+                if (!dismissedPackage.isEmpty()) {
+                    if (pkg.equals(dismissedPackage)) {
+                        hide();
+                        return;
+                    }
+                    // Switched to the launcher home from the app where the dock was hidden.
+                    dismissedPackage = "";
+                }
                 show();
                 return;
             }
@@ -236,6 +248,14 @@ final class AgentLauncherOverlay {
         if (isLocked(service)) {
             hide();
             return;
+        }
+        if (!dismissedPackage.isEmpty()) {
+            if (pkg.equals(dismissedPackage)) {
+                hide();
+                return;
+            }
+            // Switched to another window/app: show the dock again.
+            dismissedPackage = "";
         }
         show();
     }
@@ -270,6 +290,13 @@ final class AgentLauncherOverlay {
         if (pkg.equals(service.getPackageName()) && !isOwnHomeForeground()) {
             hide();
             return;
+        }
+        if (!dismissedPackage.isEmpty()) {
+            if (pkg.equals(dismissedPackage)) {
+                hide();
+                return;
+            }
+            dismissedPackage = "";
         }
         lastForeignPackage = pkg;
         show();
@@ -698,12 +725,26 @@ final class AgentLauncherOverlay {
                     startX = lp.x;
                     startY = lp.y;
                     dragging = false;
+                    drawerDragActive = false;
                     v.setAlpha(0.82f);
                     return true;
                 case MotionEvent.ACTION_MOVE: {
                     float dx = event.getRawX() - downRawX;
                     float dy = event.getRawY() - downRawY;
+                    if (drawerDragActive) {
+                        MainActivity.dragFloatingDockDrawer(event);
+                        return true;
+                    }
                     if (!dragging && (Math.abs(dx) > touchSlop || Math.abs(dy) > touchSlop)) {
+                        // Mic / 语音 drag: on launcher home, an upward vertical pull
+                        // takes over the old mic gesture and drags the chat drawer open.
+                        if (action == 1 && dy < -touchSlop && Math.abs(dy) > Math.abs(dx) * 1.15f
+                                && MainActivity.startFloatingDockDrawerDrag(downRawX, downRawY)) {
+                            drawerDragActive = true;
+                            v.setAlpha(1f);
+                            MainActivity.dragFloatingDockDrawer(event);
+                            return true;
+                        }
                         dragging = true;
                     }
                     if (dragging) {
@@ -719,6 +760,11 @@ final class AgentLauncherOverlay {
                 }
                 case MotionEvent.ACTION_UP:
                     v.setAlpha(1f);
+                    if (drawerDragActive) {
+                        drawerDragActive = false;
+                        MainActivity.endFloatingDockDrawerDrag(event);
+                        return true;
+                    }
                     if (dragging) {
                         dragging = false;
                         lp.x = clamp(lp.x, 0, Math.max(0, screenW - widthPx));
@@ -732,11 +778,16 @@ final class AgentLauncherOverlay {
                     } else {
                         v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
                         if (action == 1) openVoiceConversation();
-                        else if (action == 2) openTextConversation();
+                        else if (action == 2) dismissForCurrentApp();
                     }
                     return true;
                 case MotionEvent.ACTION_CANCEL:
                     v.setAlpha(1f);
+                    if (drawerDragActive) {
+                        drawerDragActive = false;
+                        MainActivity.endFloatingDockDrawerDrag(event);
+                        return true;
+                    }
                     if (dragging) {
                         dragging = false;
                         saveCustomDockPosition();
@@ -755,10 +806,18 @@ final class AgentLauncherOverlay {
         AgentOverlayActivity.openVoice(service);
     }
 
-    private static void openTextConversation() {
+    /** Bottom key: temporarily hide the dock in the current app; it returns after switching windows. */
+    private static void dismissForCurrentApp() {
         if (service == null) return;
+        String current = activeRootPackage();
+        if (current == null || current.isEmpty()
+                || "com.android.systemui".equals(current) || "android".equals(current)) {
+            current = lastForeignPackage;
+        }
+        if (current == null || current.isEmpty()) return;
+        if (current.equals(service.getPackageName()) && !isOwnHomeForeground()) return;
+        dismissedPackage = current;
         hide();
-        AgentOverlayActivity.open(service);
     }
 
     private static int clampByte(float value) {
