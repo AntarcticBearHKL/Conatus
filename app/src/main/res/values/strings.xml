@@ -9,7 +9,8 @@
     <string name="back">BACK</string>
     <string name="camera_failed">COULD NOT READ THE PHOTO</string>
     <!-- Desktop Agent. -->
-    <string name="agent_input_hint">给棱跃发消息…</string>
+    <string name="agent_input_hint">发消息…</string>
+    <string name="agent_reply_hint">回复…</string>
     <string name="agent_tools_title">TOOLS</string>
     <string name="agent_tools_count">%1$d</string>
     <string name="agent_tools_params">PARAMS: %1$s</string>
@@ -22,8 +23,8 @@
     <string name="agent_saved">SAVED</string>
 
     <string name="agent_round">ROUND %1$d</string>
-    <string name="agent_process">处理过程</string>
-    <string name="agent_process_steps">%1$d 步</string>
+    <string name="agent_process">过程</string>
+    <string name="agent_process_steps">%1$d</string>
     <string name="agent_request">模型请求</string>
     <string name="agent_thinking_label">思考</string>
     <string name="agent_original">RAW JSON</string>

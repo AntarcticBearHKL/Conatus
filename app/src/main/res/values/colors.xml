@@ -28,6 +28,18 @@
     <color name="report_muted">#8E7C6D</color>
     <color name="report_line">#EADACA</color>
 
+    <color name="agent_flat_bg">#F7F5F1</color>
+    <color name="agent_flat_panel">#FCFAF6</color>
+    <color name="agent_flat_ink">#201E1A</color>
+    <color name="agent_flat_text">#4D4841</color>
+    <color name="agent_flat_muted">#8D857A</color>
+    <color name="agent_flat_faint">#B7AEA2</color>
+    <color name="agent_flat_line">#E5DFD6</color>
+    <color name="agent_flat_line2">#EEE9E1</color>
+    <color name="agent_flat_dark">#282521</color>
+    <color name="agent_flat_sage">#7B8E78</color>
+    <color name="agent_flat_accent">#B5533C</color>
+
     <color name="agent_paper">#FFFDF8</color>
     <color name="agent_paper_line">#F0E3D2</color>
     <color name="agent_bubble">#FBE8DC</color>

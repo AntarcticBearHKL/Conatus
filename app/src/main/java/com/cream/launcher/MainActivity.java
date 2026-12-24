@@ -485,7 +485,6 @@ public class MainActivity extends Activity implements LifecycleOwner {
         agendaHome.setListener(agendaListener);
         if (homeDrawer != null) {
             homeDrawer.setListener(homeDrawerListener);
-            agendaHome.setBackdropListener(homeDrawer::setBackdrop);
         }
         detailSheet = new AgendaDetailSheet(this, homeLayer, detailListener);
     }

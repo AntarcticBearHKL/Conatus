@@ -1,30 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
-    <item>
-        <shape android:shape="rectangle">
-            <solid android:color="@color/cream" />
-        </shape>
-    </item>
-    <item
-        android:height="340dp"
-        android:gravity="top">
-        <shape android:shape="rectangle">
-            <gradient
-                android:angle="315"
-                android:endColor="#00FBE8DC"
-                android:startColor="#30FBE8DC"
-                android:type="linear" />
-        </shape>
-    </item>
-    <item
-        android:height="260dp"
-        android:gravity="bottom">
-        <shape android:shape="rectangle">
-            <gradient
-                android:angle="45"
-                android:endColor="#00F3F8EE"
-                android:startColor="#42F3F8EE"
-                android:type="linear" />
-        </shape>
-    </item>
-</layer-list>
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="@color/agent_flat_bg" />
+</shape>

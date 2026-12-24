@@ -1,0 +1,115 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/agent_overlay_panel"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:background="@color/agent_flat_panel"
+    android:orientation="vertical">
+
+    <FrameLayout
+        android:layout_width="match_parent"
+        android:layout_height="34dp">
+
+        <View
+            android:id="@+id/agent_overlay_tick"
+            android:layout_width="20dp"
+            android:layout_height="2dp"
+            android:layout_gravity="top|start"
+            android:layout_marginStart="14dp"
+            android:layout_marginTop="12dp"
+            android:background="@color/agent_flat_accent" />
+
+        <FrameLayout
+            android:id="@+id/agent_back"
+            android:layout_width="30dp"
+            android:layout_height="30dp"
+            android:layout_gravity="top|end"
+            android:layout_marginTop="4dp"
+            android:layout_marginEnd="6dp"
+            android:clickable="true"
+            android:contentDescription="关闭"
+            android:focusable="true">
+
+            <ImageView
+                android:layout_width="14dp"
+                android:layout_height="14dp"
+                android:layout_gravity="center"
+                android:contentDescription="@null"
+                android:src="@drawable/ic_agent_close"
+                android:tint="#6E665C" />
+        </FrameLayout>
+    </FrameLayout>
+
+    <com.cream.launcher.MaxHeightScrollView
+        android:id="@+id/agent_scroll"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:clipToPadding="false"
+        android:fillViewport="false"
+        android:overScrollMode="never"
+        android:scrollbars="none">
+
+        <LinearLayout
+            android:id="@+id/agent_trace"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:paddingStart="14dp"
+            android:paddingEnd="14dp"
+            android:paddingBottom="5dp" />
+    </com.cream.launcher.MaxHeightScrollView>
+
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="1dp"
+        android:background="@color/agent_flat_line" />
+
+    <LinearLayout
+        android:id="@+id/agent_overlay_composer"
+        android:layout_width="match_parent"
+        android:layout_height="44dp"
+        android:background="#FBF9F5"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="14dp"
+        android:paddingEnd="8dp">
+
+        <EditText
+            android:id="@+id/agent_input"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:background="@null"
+            android:fontFamily="@font/alibaba_puhuiti_regular"
+            android:gravity="center_vertical"
+            android:hint="@string/agent_reply_hint"
+            android:imeOptions="actionSend|flagNoExtractUi"
+            android:importantForAutofill="no"
+            android:includeFontPadding="false"
+            android:inputType="textCapSentences"
+            android:maxLines="1"
+            android:padding="0dp"
+            android:singleLine="true"
+            android:textColor="@color/agent_flat_ink"
+            android:textColorHint="#A69D91"
+            android:textSize="14sp" />
+
+        <FrameLayout
+            android:id="@+id/agent_send"
+            android:layout_width="28dp"
+            android:layout_height="28dp"
+            android:layout_marginStart="6dp"
+            android:background="@drawable/agent_send_btn_bg"
+            android:clickable="true"
+            android:contentDescription="发送"
+            android:focusable="true">
+
+            <ImageView
+                android:layout_width="13dp"
+                android:layout_height="13dp"
+                android:layout_gravity="center"
+                android:contentDescription="@null"
+                android:src="@drawable/ic_agent_send" />
+        </FrameLayout>
+    </LinearLayout>
+</LinearLayout>

@@ -80,9 +80,8 @@ public final class AgentChatController {
 
     private final ScrollView scrollView;
     private final LinearLayout trace;
-    private final TextView footer;
+    @Nullable
     private final TextView stopButton;
-    private final TextView savedPill;
     private final EditText input;
     private boolean attached = true;
     private boolean visible = false;
@@ -159,25 +158,17 @@ public final class AgentChatController {
 
         scrollView = layer.findViewById(R.id.agent_scroll);
         trace = layer.findViewById(R.id.agent_trace);
-        footer = layer.findViewById(R.id.agent_footer);
         stopButton = layer.findViewById(R.id.agent_stop);
-        savedPill = layer.findViewById(R.id.agent_saved);
         input = layer.findViewById(R.id.agent_input);
         View send = layer.findViewById(R.id.agent_send);
         View back = layer.findViewById(R.id.agent_back);
-        View toolsButton = layer.findViewById(R.id.agent_tools);
-        View utilityRow = layer.findViewById(R.id.agent_util_row);
+        View more = layer.findViewById(R.id.agent_more);
 
-        decorateHeader(layer);
-        setupFooter();
-        PressMotion.attach(back);
-        PressMotion.attach(footer);
-        if (toolsButton != null) {
-            PressMotion.attach(toolsButton);
-            toolsButton.setOnClickListener(v -> host.openToolsDirectory());
-        }
-        if (utilityRow != null) {
-            utilityRow.setOnLongClickListener(v -> {
+        if (back != null) PressMotion.attach(back);
+        if (more != null) {
+            PressMotion.attach(more);
+            more.setOnClickListener(v -> showMoreMenu());
+            more.setOnLongClickListener(v -> {
                 showKeyDialog();
                 return true;
             });
@@ -188,10 +179,6 @@ public final class AgentChatController {
         }
         PressMotion.attach(send);
         send.setOnClickListener(v -> submit());
-        footer.setOnLongClickListener(v -> {
-            showKeyDialog();
-            return true;
-        });
         input.setOnEditorActionListener((v, actionId, event) -> {
             if (actionId == EditorInfo.IME_ACTION_SEND
                     || actionId == EditorInfo.IME_ACTION_DONE
@@ -209,53 +196,21 @@ public final class AgentChatController {
         syncEngineState();
     }
 
-    private void decorateHeader(View layer) {
-        TextView sub = layer.findViewById(R.id.agent_header_sub);
-        TextView ghost = layer.findViewById(R.id.agent_ghost_date);
-        Date now = new Date();
-        if (sub != null) {
-            sub.setText(new SimpleDateFormat("MM.dd EEE · 与棱跃的对话",
-                    Locale.SIMPLIFIED_CHINESE).format(now));
-        }
-        if (ghost != null) {
-            ghost.setText(new SimpleDateFormat("dd", Locale.ENGLISH).format(now));
-        }
-    }
-
-    private void setupFooter() {
-        SpannableStringBuilder builder = new SpannableStringBuilder();
-        int start = builder.length();
-        builder.append("结束对话");
-        builder.setSpan(footerSpan(() -> {
-                    engine.endByUser();
-                    if (onClose != null) onClose.run();
-                }, activity.getColor(R.color.ink_soft)), start, builder.length(),
-                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        builder.append("  ·  ");
-        start = builder.length();
-        builder.append("清空");
-        builder.setSpan(footerSpan(() -> {
-                    engine.stopByUser("clear");
-                    if (onClear != null) onClear.run();
-                }, activity.getColor(R.color.accent)), start, builder.length(),
-                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        footer.setText(builder);
-        footer.setMovementMethod(LinkMovementMethod.getInstance());
-        footer.setHighlightColor(Color.TRANSPARENT);
-    }
-
-    private ClickableSpan footerSpan(Runnable action, int color) {
-        return new ClickableSpan() {
-            @Override
-            public void onClick(View widget) {
-                action.run();
-            }
-
-            @Override
-            public void updateDrawState(TextPaint paint) {
-                paint.setColor(color);
-            }
-        };
+    private void showMoreMenu() {
+        final CharSequence[] items = {"工具夹", "结束对话", "清空对话"};
+        new AlertDialog.Builder(activity)
+                .setItems(items, (dialog, which) -> {
+                    if (which == 0) {
+                        host.openToolsDirectory();
+                    } else if (which == 1) {
+                        engine.endByUser();
+                        if (onClose != null) onClose.run();
+                    } else if (which == 2) {
+                        engine.stopByUser("clear");
+                        if (onClear != null) onClear.run();
+                    }
+                })
+                .show();
     }
 
     /** Detaches this viewer; the background run keeps running. */
@@ -346,9 +301,7 @@ public final class AgentChatController {
     }
 
     private void updateStopButton() {
-        boolean working = engine.isWorking();
-        if (stopButton != null) stopButton.setVisibility(working ? View.VISIBLE : View.GONE);
-        if (savedPill != null) savedPill.setVisibility(working ? View.GONE : View.VISIBLE);
+        if (stopButton != null) stopButton.setVisibility(engine.isWorking() ? View.VISIBLE : View.GONE);
     }
 
     /** Full transcript refresh, read from the conversation database. */
@@ -361,7 +314,6 @@ public final class AgentChatController {
         processSteps = 0;
         processExpanded = false;
         lastRenderedSeq = -1;
-        addDayDivider();
         JSONArray events = conversationDb.events(conversationId, -1);
         if (events.length() == 0) events = eventsFromMessages(conversationDb.messages(conversationId));
         for (int i = 0; i < events.length(); i++) {
@@ -871,108 +823,59 @@ public final class AgentChatController {
         return params;
     }
 
-    private LinearLayout messageLabelRow(String title, @Nullable String time, boolean user) {
-        LinearLayout row = new LinearLayout(activity);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        rowParams.leftMargin = dp(4);
-        rowParams.rightMargin = dp(4);
-        rowParams.bottomMargin = dp(4);
-        row.setLayoutParams(rowParams);
-        if (!user) {
-            TextView mark = new TextView(activity);
-            mark.setText("✦");
-            mark.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
-            mark.setTextColor(activity.getColor(R.color.accent));
-            mark.setTypeface(Fonts.bold());
-            mark.setIncludeFontPadding(false);
-            mark.setPadding(0, 0, dp(5), 0);
-            row.addView(mark, new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        }
-        TextView name = new TextView(activity);
-        name.setText(title == null ? "" : title);
-        name.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f);
-        name.setTypeface(Fonts.bold());
-        name.setLetterSpacing(0.03f);
-        name.setIncludeFontPadding(false);
-        name.setSingleLine(true);
-        name.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        name.setMaxWidth(dp(200));
-        name.setTextColor(activity.getColor(user ? R.color.agent_label_you : R.color.agent_label));
-        row.addView(name, new LinearLayout.LayoutParams(
+    private void addUserBubble(String body) {
+        LinearLayout wrapper = new LinearLayout(activity);
+        wrapper.setOrientation(LinearLayout.VERTICAL);
+        wrapper.setGravity(Gravity.END);
+        LinearLayout.LayoutParams wp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        wp.bottomMargin = dp(16);
+        wrapper.setLayoutParams(wp);
+        TextView bubble = new TextView(activity);
+        bubble.setText(body == null ? "" : body);
+        bubble.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+        bubble.setTextColor(0xFFF8F6F1);
+        bubble.setLineSpacing(0f, 1.5f);
+        bubble.setTextIsSelectable(true);
+        bubble.setPadding(dp(12), dp(10), dp(12), dp(11));
+        bubble.setBackgroundResource(R.drawable.agent_bubble_dark_bg);
+        int maxWidth = Math.round(activity.getResources().getDisplayMetrics().widthPixels * 0.84f);
+        bubble.setMaxWidth(maxWidth);
+        wrapper.addView(bubble, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        if (time != null && !time.isEmpty()) {
-            TextView timeView = new TextView(activity);
-            timeView.setText(time);
-            timeView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f);
-            timeView.setTypeface(Fonts.regular());
-            timeView.setIncludeFontPadding(false);
-            timeView.setTextColor(0xFFA39686);
-            LinearLayout.LayoutParams timeLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            timeLp.leftMargin = dp(6);
-            timeView.setLayoutParams(timeLp);
-            row.addView(timeView);
-        }
-        return row;
+        appendCard(wrapper, false);
     }
 
     private void addMessageCard(String title, String body, boolean user, boolean intoProcess,
                                 @Nullable String time) {
-        if (!user) {
-            addAiTextCard(title, time, body, true, intoProcess);
+        if (user) {
+            addUserBubble(body);
             return;
         }
-        LinearLayout wrapper = new LinearLayout(activity);
-        wrapper.setOrientation(LinearLayout.VERTICAL);
-        wrapper.setGravity(Gravity.END);
-        wrapper.setLayoutParams(matchWrap(11));
-        wrapper.addView(messageLabelRow(title, time, true));
-
-        TextView bubble = new TextView(activity);
-        bubble.setText(body == null ? "" : body);
-        bubble.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
-        bubble.setTextColor(activity.getColor(R.color.ink));
-        bubble.setLineSpacing(0f, 1.5f);
-        bubble.setTextIsSelectable(true);
-        bubble.setPadding(dp(14), dp(11), dp(14), dp(11));
-        bubble.setBackgroundResource(R.drawable.agent_bubble_bg);
-        int maxWidth = Math.round(activity.getResources().getDisplayMetrics().widthPixels * 0.82f);
-        bubble.setMaxWidth(maxWidth);
-        wrapper.addView(bubble, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        appendCard(wrapper, intoProcess);
+        addAiTextCard(title, time, body, true, intoProcess);
     }
 
     private void addAiTextCard(String title, @Nullable String time, String body,
                                boolean markdown, boolean intoProcess) {
         LinearLayout wrapper = new LinearLayout(activity);
         wrapper.setOrientation(LinearLayout.VERTICAL);
-        wrapper.setLayoutParams(matchWrap(11));
-        wrapper.addView(messageLabelRow(title, time, false));
-
-        LinearLayout card = new LinearLayout(activity);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackgroundResource(R.drawable.agent_paper_card_bg);
-        card.setPadding(dp(13), dp(11), dp(13), dp(12));
-        TextView bodyView = new TextView(activity);
-        bodyView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.2f);
-        bodyView.setTextColor(activity.getColor(R.color.ink));
-        bodyView.setLineSpacing(0f, 1.62f);
-        bodyView.setJustificationMode(Layout.JUSTIFICATION_MODE_INTER_WORD);
-        bodyView.setBreakStrategy(Layout.BREAK_STRATEGY_HIGH_QUALITY);
-        bodyView.setTextIsSelectable(true);
+        LinearLayout.LayoutParams wp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        wp.bottomMargin = dp(16);
+        wrapper.setLayoutParams(wp);
+        TextView text = new TextView(activity);
+        text.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+        text.setTextColor(activity.getColor(R.color.agent_flat_ink));
+        text.setLineSpacing(0f, 1.55f);
+        text.setJustificationMode(Layout.JUSTIFICATION_MODE_INTER_WORD);
+        text.setBreakStrategy(Layout.BREAK_STRATEGY_HIGH_QUALITY);
+        text.setTextIsSelectable(true);
         if (markdown) {
-            MarkdownRenderer.setMarkdown(bodyView, body == null ? "" : body);
+            MarkdownRenderer.setMarkdown(text, body == null ? "" : body);
         } else {
-            bodyView.setText(body == null ? "" : body);
+            text.setText(body == null ? "" : body);
         }
-        card.addView(bodyView, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        wrapper.addView(card, new LinearLayout.LayoutParams(
+        wrapper.addView(text, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         appendCard(wrapper, intoProcess);
     }
@@ -983,21 +886,18 @@ public final class AgentChatController {
             bitmap = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.length);
         } catch (Throwable ignored) {
         }
-        addImageMessageCard(bitmap, captionText, time);
+        addImageMessageCard(bitmap, captionText);
     }
 
-    private void addImageMessageCard(@Nullable Bitmap bitmap, String captionText, String time) {
+    private void addImageMessageCard(@Nullable Bitmap bitmap, String captionText) {
         LinearLayout wrapper = new LinearLayout(activity);
         wrapper.setOrientation(LinearLayout.VERTICAL);
         wrapper.setGravity(Gravity.END);
-        wrapper.setLayoutParams(matchWrap(11));
-        wrapper.addView(messageLabelRow(activity.getString(R.string.agent_you), time, true));
-
-        LinearLayout bubble = new LinearLayout(activity);
-        bubble.setOrientation(LinearLayout.VERTICAL);
-        bubble.setBackgroundResource(R.drawable.agent_bubble_bg);
-        bubble.setPadding(dp(8), dp(8), dp(8), dp(8));
-        int contentWidth = dp(236);
+        LinearLayout.LayoutParams wp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        wp.bottomMargin = dp(16);
+        wrapper.setLayoutParams(wp);
+        int contentWidth = dp(220);
         if (bitmap != null) {
             ImageView image = new ImageView(activity);
             image.setImageBitmap(bitmap);
@@ -1006,54 +906,48 @@ public final class AgentChatController {
             image.setOutlineProvider(new ViewOutlineProvider() {
                 @Override
                 public void getOutline(View view, Outline outline) {
-                    outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), dp(10));
+                    outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), dp(8));
                 }
             });
-            bubble.addView(image, new LinearLayout.LayoutParams(contentWidth, dp(184)));
+            wrapper.addView(image, new LinearLayout.LayoutParams(contentWidth, dp(170)));
         }
         String captionValue = captionText == null ? "" : captionText.trim();
         if (!captionValue.isEmpty()) {
             TextView caption = new TextView(activity);
             caption.setText(captionValue);
-            caption.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
-            caption.setTextColor(activity.getColor(R.color.ink));
+            caption.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.8f);
+            caption.setTextColor(activity.getColor(R.color.agent_flat_muted));
             caption.setTypeface(Fonts.regular());
             caption.setLineSpacing(0f, 1.35f);
+            caption.setGravity(Gravity.END);
             caption.setMaxWidth(contentWidth);
-            caption.setPadding(dp(4), dp(6), dp(4), dp(4));
-            bubble.addView(caption, new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            LinearLayout.LayoutParams captionLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            captionLp.topMargin = dp(6);
+            wrapper.addView(caption, captionLp);
         }
-        wrapper.addView(bubble, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         appendCard(wrapper, false);
     }
 
     private void addReadingReply(String content) {
-        addAiTextCard(activity.getString(R.string.agent_reply), null, content, true, false);
+        addAiTextCard("", null, content, true, false);
     }
 
     private void addThinkingCard(String reasoning) {
         if (reasoning == null || reasoning.trim().isEmpty()) return;
         LinearLayout wrapper = new LinearLayout(activity);
         wrapper.setOrientation(LinearLayout.VERTICAL);
-        wrapper.setLayoutParams(matchWrap(10));
-        wrapper.addView(messageLabelRow(activity.getString(R.string.agent_thinking_label), null, false));
-
-        LinearLayout card = new LinearLayout(activity);
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackgroundResource(R.drawable.agent_paper_card_bg);
-        card.setPadding(dp(12), dp(9), dp(12), dp(10));
+        LinearLayout.LayoutParams wp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        wp.bottomMargin = dp(8);
+        wrapper.setLayoutParams(wp);
         TextView body = new TextView(activity);
         body.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
-        body.setTextColor(activity.getColor(R.color.ink_soft));
+        body.setTextColor(activity.getColor(R.color.agent_flat_muted));
         body.setLineSpacing(0f, 1.45f);
-        body.setJustificationMode(Layout.JUSTIFICATION_MODE_INTER_WORD);
         body.setTextIsSelectable(true);
         MarkdownRenderer.setMarkdown(body, reasoning);
-        card.addView(body, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        wrapper.addView(card, new LinearLayout.LayoutParams(
+        wrapper.addView(body, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         appendCard(wrapper, true);
     }
@@ -1078,7 +972,6 @@ public final class AgentChatController {
                               long delay, String error) {
         LinearLayout card = new LinearLayout(activity);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackgroundResource(R.drawable.agent_card_bg);
         card.setPadding(dp(12), dp(10), dp(12), dp(12));
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -1087,8 +980,8 @@ public final class AgentChatController {
 
         TextView label = new TextView(activity);
         label.setText("RETRY " + nextAttempt);
-        label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f);
-        label.setTextColor(activity.getColor(R.color.accent));
+        label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
+        label.setTextColor(activity.getColor(R.color.agent_flat_accent));
         label.setTypeface(Fonts.bold());
         label.setLetterSpacing(0.18f);
         card.addView(label);
@@ -1098,7 +991,7 @@ public final class AgentChatController {
                 + String.format(java.util.Locale.ENGLISH, "%.1fs", delay / 1000f)
                 + ".\n" + error);
         body.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
-        body.setTextColor(activity.getColor(R.color.ink_soft));
+        body.setTextColor(activity.getColor(R.color.agent_flat_muted));
         body.setLineSpacing(0f, 1.35f);
         body.setPadding(0, dp(6), 0, 0);
         body.setTextIsSelectable(true);
@@ -1111,11 +1004,11 @@ public final class AgentChatController {
                              boolean intoProcess) {
         LinearLayout card = new LinearLayout(activity);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackgroundResource(R.drawable.agent_trace_pill_bg);
-        card.setPadding(dp(10), dp(8), dp(10), dp(8));
+        card.setBackground(null);
+        card.setPadding(dp(0), dp(7), dp(0), dp(7));
         LinearLayout.LayoutParams cardParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        cardParams.bottomMargin = dp(7);
+        cardParams.bottomMargin = 0;
         card.setLayoutParams(cardParams);
 
         LinearLayout header = new LinearLayout(activity);
@@ -1148,8 +1041,8 @@ public final class AgentChatController {
 
         TextView metaView = new TextView(activity);
         metaView.setText(meta == null ? "" : meta);
-        metaView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f);
-        metaView.setTextColor(activity.getColor(R.color.muted));
+        metaView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f);
+        metaView.setTextColor(activity.getColor(R.color.agent_flat_muted));
         metaView.setMaxLines(1);
         metaView.setGravity(Gravity.END);
         LinearLayout.LayoutParams metaParams = new LinearLayout.LayoutParams(
@@ -1175,7 +1068,7 @@ public final class AgentChatController {
 
         TextView bodyView = new TextView(activity);
         bodyView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-        bodyView.setTextColor(activity.getColor(R.color.ink_soft));
+        bodyView.setTextColor(activity.getColor(R.color.agent_flat_text));
         bodyView.setLineSpacing(0f, 1.3f);
         bodyView.setTextIsSelectable(true);
         if (monospace) bodyView.setTypeface(Fonts.regular());
@@ -1199,7 +1092,6 @@ public final class AgentChatController {
         }
 
         card.addView(bodyContainer);
-        header.setBackgroundResource(R.drawable.surface_press_ripple);
         header.setOnClickListener(v -> {
             v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
             boolean show = bodyContainer.getVisibility() != View.VISIBLE;
@@ -1215,11 +1107,13 @@ public final class AgentChatController {
         String text = message == null ? "" : message;
         if (resumable) text = text + "\n\n点击重新启动";
         view.setText(text);
-        view.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
-        view.setTextColor(activity.getColor(R.color.agent_error_text));
-        view.setBackgroundResource(R.drawable.agent_card_bg);
-        view.setBackgroundTintList(android.content.res.ColorStateList.valueOf(
-                activity.getColor(R.color.agent_error_bg)));
+        view.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        view.setTextColor(0xFFA34833);
+        GradientDrawable errorBg = new GradientDrawable();
+        errorBg.setShape(GradientDrawable.RECTANGLE);
+        errorBg.setColor(0xFFF5E8E3);
+        errorBg.setCornerRadius(dp(6));
+        view.setBackground(errorBg);
         view.setPadding(dp(12), dp(10), dp(12), dp(10));
         view.setTextIsSelectable(false);
         view.setClickable(resumable);
@@ -1260,11 +1154,9 @@ public final class AgentChatController {
             resetProcessGroup();
         }
         card.setAlpha(0f);
-        card.setTranslationY(dp(8));
         card.animate()
                 .alpha(1f)
-                .translationY(0f)
-                .setDuration(220L)
+                .setDuration(160L)
                 .setInterpolator(new DecelerateInterpolator())
                 .start();
         scrollToBottom();
@@ -1282,36 +1174,25 @@ public final class AgentChatController {
         LinearLayout header = new LinearLayout(activity);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setBackgroundResource(R.drawable.agent_trace_pill_bg);
-        header.setPadding(dp(10), dp(8), dp(10), dp(8));
+        header.setPadding(0, dp(3), 0, dp(3));
         header.setClickable(true);
         header.setFocusable(true);
         PressMotion.attach(header);
 
-        View dot = new View(activity);
-        LinearLayout.LayoutParams dotParams = new LinearLayout.LayoutParams(dp(6), dp(6));
-        dotParams.rightMargin = dp(7);
-        dot.setLayoutParams(dotParams);
-        GradientDrawable circle = new GradientDrawable();
-        circle.setShape(GradientDrawable.OVAL);
-        circle.setColor(activity.getColor(R.color.accent));
-        dot.setBackground(circle);
-        header.addView(dot);
-
         TextView titleView = new TextView(activity);
         titleView.setText(R.string.agent_process);
         titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
-        titleView.setTextColor(activity.getColor(R.color.ink_soft));
-        titleView.setTypeface(Fonts.bold());
+        titleView.setTextColor(activity.getColor(R.color.agent_flat_muted));
+        titleView.setTypeface(Fonts.regular());
         header.addView(titleView);
 
         processMeta = new TextView(activity);
         processMeta.setText(activity.getString(R.string.agent_process_steps, 0));
-        processMeta.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f);
-        processMeta.setTextColor(activity.getColor(R.color.muted));
+        processMeta.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
+        processMeta.setTextColor(activity.getColor(R.color.agent_flat_faint));
         LinearLayout.LayoutParams metaParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        metaParams.leftMargin = dp(8);
+        metaParams.leftMargin = dp(6);
         processMeta.setLayoutParams(metaParams);
         header.addView(processMeta);
 
@@ -1319,28 +1200,22 @@ public final class AgentChatController {
         header.addView(spacer, new LinearLayout.LayoutParams(0, 0, 1f));
 
         ImageView chevron = new ImageView(activity);
-        LinearLayout.LayoutParams chevronParams = new LinearLayout.LayoutParams(dp(13), dp(13));
+        LinearLayout.LayoutParams chevronParams = new LinearLayout.LayoutParams(dp(12), dp(12));
         chevron.setLayoutParams(chevronParams);
         chevron.setImageResource(R.drawable.ic_chevron_down);
-        chevron.setColorFilter(activity.getColor(R.color.muted));
+        chevron.setColorFilter(activity.getColor(R.color.agent_flat_faint));
         chevron.setRotation(-90f);
         header.addView(chevron);
-        LinearLayout headerWrap = new LinearLayout(activity);
-        headerWrap.setOrientation(LinearLayout.VERTICAL);
-        headerWrap.setBackgroundResource(R.drawable.agent_trace_pill_bg);
-        headerWrap.addView(header, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        wrapper.addView(headerWrap, new LinearLayout.LayoutParams(
+        wrapper.addView(header, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         LinearLayout body = new LinearLayout(activity);
         body.setOrientation(LinearLayout.VERTICAL);
-        body.setPadding(0, dp(6), 0, 0);
+        body.setPadding(0, dp(2), 0, dp(2));
         body.setVisibility(View.GONE);
         wrapper.addView(body);
         processBody = body;
 
-        header.setBackgroundResource(R.drawable.surface_press_ripple);
         header.setOnClickListener(v -> {
             v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
             boolean show = body.getVisibility() != View.VISIBLE;

@@ -19,6 +19,7 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -60,42 +61,42 @@ public final class AgendaHomeView extends FrameLayout {
         void onBackdrop(Bitmap bitmap);
     }
 
-    private static final int COLOR_PAPER = 0xFFFFFDF8;
-    private static final int COLOR_INK = 0xFF2B261C;
-    private static final int COLOR_INK_SOFT = 0xFF574D3F;
-    private static final int COLOR_MUTED = 0xFF94876F;
-    private static final int COLOR_DATE_MUTED = 0xFFB9B9B9;
-    private static final int COLOR_LABEL = 0xFFA9A9A9;
-    private static final int COLOR_CORAL = 0xFFF58D86;
-    private static final int COLOR_ACCENT = 0xFFD95F3D;
-    private static final int COLOR_LINE = 0xFFEFE4D4;
+    private static final int COLOR_PAPER = 0xFFF7F5F1;
+    private static final int COLOR_INK = 0xFF201E1A;
+    private static final int COLOR_INK_SOFT = 0xFF4D4841;
+    private static final int COLOR_MUTED = 0xFF8D857A;
+    private static final int COLOR_DATE_MUTED = 0xFFC5BCB0;
+    private static final int COLOR_LABEL = 0xFF8D857A;
+    private static final int COLOR_CORAL = 0xFFB5533C;
+    private static final int COLOR_ACCENT = 0xFFB5533C;
+    private static final int COLOR_LINE = 0xFFE5DFD6;
 
-    private static final int COLOR_TODO = 0xFF7F9F6D;
-    private static final int COLOR_TODO_BG = 0xFFF3F8EE;
-    private static final int COLOR_TODO_LINE = 0xFFDCE9D2;
-    private static final int COLOR_TODO_BADGE_TEXT = 0xFF56774A;
-    private static final int COLOR_TODO_BADGE_BG = 0xFFE8F1E1;
+    private static final int COLOR_TODO = 0xFF7B8E78;
+    private static final int COLOR_TODO_BG = 0xFFF7F5F1;
+    private static final int COLOR_TODO_LINE = 0xFFE5DFD6;
+    private static final int COLOR_TODO_BADGE_TEXT = 0xFF5F735D;
+    private static final int COLOR_TODO_BADGE_BG = 0xFFEDF0EA;
 
-    private static final int COLOR_NOTE = 0xFF6F87A6;
-    private static final int COLOR_NOTE_BG = 0xFFF4F7FA;
-    private static final int COLOR_NOTE_LINE = 0xFFDFE7F0;
-    private static final int COLOR_NOTE_BADGE_TEXT = 0xFF526B8A;
-    private static final int COLOR_NOTE_BADGE_BG = 0xFFE6EDF5;
+    private static final int COLOR_NOTE = 0xFF8D857A;
+    private static final int COLOR_NOTE_BG = 0xFFF7F5F1;
+    private static final int COLOR_NOTE_LINE = 0xFFE5DFD6;
+    private static final int COLOR_NOTE_BADGE_TEXT = 0xFF8D857A;
+    private static final int COLOR_NOTE_BADGE_BG = 0xFFEDF0EA;
 
-    private static final int COLOR_REPORT_BG = 0xFFFFF9F4;
-    private static final int COLOR_REPORT_LINE = 0xFFF3D9CD;
-    private static final int COLOR_REPORT_BADGE_TEXT = 0xFFB4472A;
-    private static final int COLOR_REPORT_BADGE_BG = 0xFFFFE7DC;
+    private static final int COLOR_REPORT_BG = 0xFFF7F5F1;
+    private static final int COLOR_REPORT_LINE = 0xFFE5DFD6;
+    private static final int COLOR_REPORT_BADGE_TEXT = 0xFFB5533C;
+    private static final int COLOR_REPORT_BADGE_BG = 0xFFF7F5F1;
 
-    private static final int COLOR_EVENT_BG = 0xFFFBF5E9;
-    private static final int COLOR_EVENT_LINE = 0xFFEEDFC2;
-    private static final int COLOR_EVENT_BADGE_TEXT = 0xFF956C2B;
-    private static final int COLOR_EVENT_BADGE_BG = 0xFFF6EACF;
+    private static final int COLOR_EVENT_BG = 0xFFF7F5F1;
+    private static final int COLOR_EVENT_LINE = 0xFFE5DFD6;
+    private static final int COLOR_EVENT_BADGE_TEXT = 0xFF8D857A;
+    private static final int COLOR_EVENT_BADGE_BG = 0xFFF7F5F1;
 
-    private static final Typeface FONT_HEAD = Typeface.create("sans-serif-black", Typeface.NORMAL);
-    private static final Typeface FONT_BOLD = Typeface.create("sans-serif", Typeface.BOLD);
-    private static final Typeface FONT_MEDIUM = Typeface.create("sans-serif-medium", Typeface.NORMAL);
-    private static final Typeface FONT_REGULAR = Typeface.create("sans-serif", Typeface.NORMAL);
+    private static final Typeface FONT_HEAD = Fonts.regular();
+    private static final Typeface FONT_BOLD = Fonts.bold();
+    private static final Typeface FONT_MEDIUM = Fonts.regular();
+    private static final Typeface FONT_REGULAR = Fonts.regular();
 
     private static final int TYPE_HEADER = 0;
     private static final int TYPE_TODO = 1;
@@ -167,7 +168,7 @@ public final class AgendaHomeView extends FrameLayout {
 
         topBandHeight = dp(38);
         bottomInset = dp(16);
-        dockHeight = dp(88) + bottomInset;
+        dockHeight = dp(80) + bottomInset;
 
         recycler = new RecyclerView(context);
         recycler.setLayoutManager(new LinearLayoutManager(context));
@@ -187,6 +188,7 @@ public final class AgendaHomeView extends FrameLayout {
         topBlur.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
         addView(topBlur, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, topBandHeight, Gravity.TOP));
+        topBlur.setVisibility(View.GONE);
 
         // Added after the blur veil so that while a day header is pinned at the
         // top, its opaque background also covers the status bar area with the
@@ -313,7 +315,7 @@ public final class AgendaHomeView extends FrameLayout {
         if (newTop == topBandHeight && newBottom == this.bottomInset) return;
         topBandHeight = newTop;
         this.bottomInset = newBottom;
-        dockHeight = dp(88) + this.bottomInset;
+        dockHeight = dp(80) + this.bottomInset;
         stickyHeaderPos = -1;
         applyLayoutMetrics();
         recycler.post(this::updateStickyHeader);
@@ -326,8 +328,8 @@ public final class AgendaHomeView extends FrameLayout {
             topLp.height = topBandHeight;
             topBlur.setLayoutParams(topLp);
         }
-        int padTop = topBandHeight + dp(4);
-        int padBottom = dockHeight + dp(44);
+        int padTop = topBandHeight + dp(8);
+        int padBottom = dockHeight + dp(24);
         if (recycler.getPaddingTop() != padTop || recycler.getPaddingBottom() != padBottom) {
             recycler.setPadding(0, padTop, 0, padBottom);
             hasPositioned = false;
@@ -873,54 +875,32 @@ public final class AgendaHomeView extends FrameLayout {
 
     private static final class TodoHolder extends RecyclerView.ViewHolder {
         final LinearLayout wrapper;
-        final TextView timeView;
         final LinearLayout card;
-        final TextView progress;
         final LinearLayout todoList;
-        final View divider;
-        final TextView allTodo;
-        final TextView footerCount;
 
-        TodoHolder(LinearLayout wrapper, TextView timeView, LinearLayout card, TextView progress,
-                   LinearLayout todoList, View divider, TextView allTodo, TextView footerCount) {
+        TodoHolder(LinearLayout wrapper, LinearLayout card, LinearLayout todoList) {
             super(wrapper);
             this.wrapper = wrapper;
-            this.timeView = timeView;
             this.card = card;
-            this.progress = progress;
             this.todoList = todoList;
-            this.divider = divider;
-            this.allTodo = allTodo;
-            this.footerCount = footerCount;
         }
     }
 
     private static final class NotificationHolder extends RecyclerView.ViewHolder {
         final LinearLayout wrapper;
-        final TextView timeView;
         final LinearLayout card;
-        final TextView appIcon;
-        final TextView appName;
         final TextView title;
-        final TextView countPill;
         final TextView body;
-        final TextView subtle;
-        final TextView ackBtn;
+        final ImageView ack;
 
-        NotificationHolder(LinearLayout wrapper, TextView timeView, LinearLayout card,
-                           TextView appIcon, TextView appName, TextView title, TextView countPill,
-                           TextView body, TextView subtle, TextView ackBtn) {
+        NotificationHolder(LinearLayout wrapper, LinearLayout card, TextView title,
+                           TextView body, ImageView ack) {
             super(wrapper);
             this.wrapper = wrapper;
-            this.timeView = timeView;
             this.card = card;
-            this.appIcon = appIcon;
-            this.appName = appName;
             this.title = title;
-            this.countPill = countPill;
             this.body = body;
-            this.subtle = subtle;
-            this.ackBtn = ackBtn;
+            this.ack = ack;
         }
     }
 
@@ -1000,13 +980,13 @@ public final class AgendaHomeView extends FrameLayout {
         head.setOrientation(LinearLayout.HORIZONTAL);
         head.setGravity(Gravity.CENTER_VERTICAL);
         head.setBaselineAligned(false);
-        head.setPadding(dp(17), dp(2), dp(17), dp(2));
+        head.setPadding(dp(22), dp(4), dp(22), dp(2));
 
         TextView dateView = new TextView(getContext());
-        dateView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 54f);
+        dateView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 62f);
         dateView.setTypeface(FONT_HEAD);
         dateView.setIncludeFontPadding(false);
-        dateView.setLetterSpacing(-0.055f);
+        dateView.setLetterSpacing(-0.05f);
         dateView.setGravity(Gravity.CENTER_VERTICAL);
         head.addView(dateView, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -1017,29 +997,29 @@ public final class AgendaHomeView extends FrameLayout {
         LinearLayout meta = new LinearLayout(getContext());
         meta.setOrientation(LinearLayout.VERTICAL);
         meta.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
-        meta.setPadding(0, 0, dp(4), 0);
+        meta.setPadding(0, 0, dp(2), 0);
 
         TextView weekdayView = new TextView(getContext());
-        weekdayView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+        weekdayView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
         weekdayView.setTypeface(FONT_BOLD);
         weekdayView.setIncludeFontPadding(false);
-        weekdayView.setLetterSpacing(-0.01f);
+        weekdayView.setLetterSpacing(0.01f);
         meta.addView(weekdayView, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         TextView weatherView = new TextView(getContext());
-        weatherView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        weatherView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
         weatherView.setTypeface(FONT_REGULAR);
         weatherView.setIncludeFontPadding(false);
         LinearLayout.LayoutParams weatherLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        weatherLp.topMargin = dp(3);
+        weatherLp.topMargin = dp(4);
         meta.addView(weatherView, weatherLp);
 
         head.addView(meta, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT));
         wrapper.addView(head, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(64)));
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(78)));
         return new HeaderHolder(wrapper, dateView, weekdayView, weatherView);
     }
 
@@ -1047,7 +1027,7 @@ public final class AgendaHomeView extends FrameLayout {
         AgendaFeed.Day day = row.day;
         if (day == null) return;
         int topPadding = sticky ? topBandHeight : 0;
-        int bottomPadding = dp(10) + (!sticky && row.sectionEnd ? dp(22) : 0);
+        int bottomPadding = dp(8) + (!sticky && row.sectionEnd ? dp(14) : 0);
         holder.wrapper.setPadding(0, topPadding, 0, bottomPadding);
         holder.dateView.setText(String.valueOf(day.dayOfMonth));
         holder.weekdayView.setText(day.weekday);
@@ -1102,89 +1082,27 @@ public final class AgendaHomeView extends FrameLayout {
 
     private TodoHolder buildTodo() {
         LinearLayout wrapper = buildEntryWrapper();
-        TextView timeView = buildTimeView();
-        wrapper.addView(timeView, new LinearLayout.LayoutParams(
-                dp(42), ViewGroup.LayoutParams.WRAP_CONTENT));
-
+        wrapper.setOrientation(LinearLayout.VERTICAL);
         LinearLayout card = new LinearLayout(getContext());
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(12), dp(12), dp(12), dp(10));
         card.setClickable(true);
         card.setFocusable(true);
         wrapper.addView(card, new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        LinearLayout head = new LinearLayout(getContext());
-        head.setOrientation(LinearLayout.HORIZONTAL);
-        head.setGravity(Gravity.CENTER_VERTICAL);
-        card.addView(head, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        head.addView(typeBadge("待办", COLOR_TODO_BADGE_TEXT, COLOR_TODO_BADGE_BG),
-                new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        View spacer = new View(getContext());
-        head.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
-        TextView progress = textView("0 / 0 已完成", 10f, FONT_BOLD, 0xFF6B885D);
-        progress.setBackground(rounded(0x227F9F6D, 999f));
-        progress.setPadding(dp(7), dp(3), dp(7), dp(3));
-        head.addView(progress, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
         LinearLayout todoList = new LinearLayout(getContext());
         todoList.setOrientation(LinearLayout.VERTICAL);
-        LinearLayout.LayoutParams listLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        listLp.topMargin = dp(4);
-        card.addView(todoList, listLp);
-
-        View divider = dashedDivider(COLOR_TODO_LINE);
-        LinearLayout.LayoutParams dividerLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(2));
-        dividerLp.topMargin = dp(6);
-        card.addView(divider, dividerLp);
-
-        LinearLayout footer = new LinearLayout(getContext());
-        footer.setOrientation(LinearLayout.HORIZONTAL);
-        footer.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout.LayoutParams footerLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        footerLp.topMargin = dp(4);
-        card.addView(footer, footerLp);
-
-        TextView allTodo = textView("全部待办 →", 11f, FONT_BOLD, COLOR_ACCENT);
-        allTodo.setPadding(0, dp(4), dp(8), dp(4));
-        allTodo.setClickable(true);
-        allTodo.setFocusable(true);
-        PressMotion.attach(allTodo, 0.97f, 0.75f);
-        footer.addView(allTodo, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        View spacer2 = new View(getContext());
-        footer.addView(spacer2, new LinearLayout.LayoutParams(0, 1, 1f));
-        TextView footerCount = textView("", 10f, FONT_REGULAR, COLOR_MUTED);
-        footer.addView(footerCount, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        return new TodoHolder(wrapper, timeView, card, progress, todoList, divider, allTodo, footerCount);
+        card.addView(todoList, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        return new TodoHolder(wrapper, card, todoList);
     }
 
     private void bindTodo(TodoHolder holder, Row row) {
         final AgendaFeed.Item item = row.item;
         if (item == null) return;
-        holder.wrapper.setPadding(dp(11), 0, dp(13), entryBottomPadding(row));
-        holder.timeView.setText(item.label == null ? "" : item.label);
-
+        holder.wrapper.setPadding(dp(22), dp(4), dp(22), row.sectionEnd ? dp(8) : dp(2));
         List<MiniAppStore.Todo> todos = item.groupedTodos == null
                 ? new ArrayList<>() : item.groupedTodos;
         int total = todos.size();
-        int done = 0;
-        for (MiniAppStore.Todo todo : todos) {
-            if (todo != null && todo.done) done++;
-        }
-        boolean allDone = total > 0 && done == total;
-        holder.progress.setText(done + " / " + total + " 已完成");
-        holder.card.setBackground(roundedStroke(allDone ? 0xFFF7FAF4 : COLOR_TODO_BG,
-                18f, COLOR_TODO_LINE, 1f));
-        holder.card.setPadding(dp(12), dp(12), dp(12), dp(10));
         holder.todoList.removeAllViews();
         int shown = Math.min(total, MAX_TODO_PREVIEW);
         for (int i = 0; i < shown; i++) {
@@ -1194,14 +1112,6 @@ public final class AgendaHomeView extends FrameLayout {
                     new LinearLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         }
-        holder.allTodo.setText(total > MAX_TODO_PREVIEW
-                ? "查看全部 " + total + " 项 →" : "全部待办 →");
-        holder.footerCount.setText(total > MAX_TODO_PREVIEW
-                ? "还有 " + (total - MAX_TODO_PREVIEW) + " 项" : "共 " + total + " 项");
-        holder.allTodo.setOnClickListener(v -> {
-            if (clickSuppressed()) return;
-            if (listener != null) listener.onAgendaItemClick(item, row.day);
-        });
         holder.card.setOnClickListener(v -> {
             if (clickSuppressed()) return;
             if (listener != null) listener.onAgendaItemClick(item, row.day);
@@ -1215,7 +1125,7 @@ public final class AgendaHomeView extends FrameLayout {
         line.setOrientation(LinearLayout.HORIZONTAL);
         line.setGravity(Gravity.TOP);
         line.setBaselineAligned(false);
-        line.setPadding(0, dp(6), 0, dp(6));
+        line.setPadding(0, dp(7), 0, dp(7));
         line.setClickable(true);
         line.setFocusable(true);
         PressMotion.attach(line, 0.992f, 0.75f);
@@ -1224,24 +1134,26 @@ public final class AgendaHomeView extends FrameLayout {
         check.setGravity(Gravity.CENTER);
         check.setIncludeFontPadding(false);
         check.setText(isDone ? "✓" : "");
-        check.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
+        check.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f);
         check.setTypeface(FONT_BOLD);
-        check.setTextColor(0xFFFFFFFF);
+        check.setTextColor(COLOR_PAPER);
         check.setBackground(isDone
-                ? circle(COLOR_TODO, COLOR_TODO, 1.5f)
-                : circle(0xFFFFFFFF, 0xFF9BB58A, 1.5f));
-        line.addView(check, new LinearLayout.LayoutParams(dp(18), dp(18)));
+                ? circle(COLOR_TODO, COLOR_TODO, 1.35f)
+                : circle(0x00FFFFFF, COLOR_TODO, 1.35f));
+        LinearLayout.LayoutParams checkLp = new LinearLayout.LayoutParams(dp(15), dp(15));
+        checkLp.topMargin = dp(3);
+        line.addView(check, checkLp);
 
-        TextView text = textView(todo.text.trim(), 12.5f, FONT_MEDIUM,
-                isDone ? 0xFF93A087 : COLOR_INK);
-        text.setLineSpacing(0f, 1.3f);
+        TextView text = textView(todo.text.trim(), 14.2f, FONT_REGULAR,
+                isDone ? COLOR_MUTED : COLOR_INK);
+        text.setLineSpacing(0f, 1.38f);
         if (isDone) {
             text.setPaintFlags(text.getPaintFlags()
                     | android.graphics.Paint.STRIKE_THRU_TEXT_FLAG);
         }
         LinearLayout.LayoutParams textLp = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        textLp.leftMargin = dp(8);
+        textLp.leftMargin = dp(11);
         line.addView(text, textLp);
 
         line.setOnClickListener(v -> {
@@ -1259,131 +1171,66 @@ public final class AgendaHomeView extends FrameLayout {
 
     private NotificationHolder buildNotification() {
         LinearLayout wrapper = buildEntryWrapper();
-        TextView timeView = buildTimeView();
-        wrapper.addView(timeView, new LinearLayout.LayoutParams(
-                dp(42), ViewGroup.LayoutParams.WRAP_CONTENT));
+        wrapper.setOrientation(LinearLayout.VERTICAL);
+        View rule = new View(getContext());
+        rule.setBackgroundColor(COLOR_LINE);
+        wrapper.addView(rule, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
 
         LinearLayout card = new LinearLayout(getContext());
-        card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(12), dp(11), dp(12), dp(9));
+        card.setOrientation(LinearLayout.HORIZONTAL);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setPadding(0, dp(12), 0, dp(12));
         card.setClickable(true);
         card.setFocusable(true);
         wrapper.addView(card, new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        LinearLayout head = new LinearLayout(getContext());
-        head.setOrientation(LinearLayout.HORIZONTAL);
-        head.setBaselineAligned(false);
-        card.addView(head, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        TextView appIcon = new TextView(getContext());
-        appIcon.setGravity(Gravity.CENTER);
-        appIcon.setIncludeFontPadding(false);
-        appIcon.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
-        appIcon.setTypeface(FONT_BOLD);
-        appIcon.setTextColor(0xFFFFFFFF);
-        head.addView(appIcon, new LinearLayout.LayoutParams(dp(30), dp(30)));
 
         LinearLayout main = new LinearLayout(getContext());
         main.setOrientation(LinearLayout.VERTICAL);
-        LinearLayout.LayoutParams mainLp = new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        mainLp.leftMargin = dp(9);
-        head.addView(main, mainLp);
+        card.addView(main, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        LinearLayout topline = new LinearLayout(getContext());
-        topline.setOrientation(LinearLayout.HORIZONTAL);
-        topline.setGravity(Gravity.CENTER_VERTICAL);
-        main.addView(topline, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        topline.addView(typeBadge("通知", COLOR_NOTE_BADGE_TEXT, COLOR_NOTE_BADGE_BG),
-                new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        TextView appName = textView("", 10f, FONT_BOLD, 0xFF6B7F99);
-        LinearLayout.LayoutParams appNameLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        appNameLp.leftMargin = dp(6);
-        topline.addView(appName, appNameLp);
-
-        TextView title = textView("", 13.5f, FONT_BOLD, COLOR_INK);
+        TextView title = textView("", 14.5f, FONT_BOLD, COLOR_INK);
         title.setSingleLine(true);
         title.setEllipsize(TextUtils.TruncateAt.END);
-        LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        titleLp.topMargin = dp(5);
-        main.addView(title, titleLp);
+        main.addView(title, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        TextView countPill = textView("", 10f, FONT_BOLD, 0xFF4F6683);
-        countPill.setGravity(Gravity.CENTER);
-        countPill.setBackground(rounded(0xFFE2EAF3, 999f));
-        countPill.setPadding(dp(7), dp(3), dp(7), dp(3));
-        LinearLayout.LayoutParams countLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        countLp.leftMargin = dp(6);
-        head.addView(countPill, countLp);
-
-        TextView body = textView("", 12f, FONT_REGULAR, 0xFF5C6676);
-        body.setLineSpacing(0f, 1.3f);
+        TextView body = textView("", 12.2f, FONT_REGULAR, COLOR_MUTED);
+        body.setLineSpacing(0f, 1.35f);
         body.setMaxLines(2);
         body.setEllipsize(TextUtils.TruncateAt.END);
         LinearLayout.LayoutParams bodyLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        bodyLp.topMargin = dp(5);
-        card.addView(body, bodyLp);
+        bodyLp.topMargin = dp(3);
+        main.addView(body, bodyLp);
 
-        LinearLayout footer = new LinearLayout(getContext());
-        footer.setOrientation(LinearLayout.HORIZONTAL);
-        footer.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout.LayoutParams footerLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        footerLp.topMargin = dp(6);
-        card.addView(footer, footerLp);
+        ImageView ack = new ImageView(getContext());
+        ack.setImageResource(R.drawable.ic_flat_check);
+        ack.setColorFilter(COLOR_DATE_MUTED);
+        ack.setScaleType(ImageView.ScaleType.CENTER);
+        ack.setPadding(dp(9), dp(9), dp(9), dp(9));
+        ack.setContentDescription("知道了");
+        ack.setClickable(true);
+        ack.setFocusable(true);
+        PressMotion.attach(ack, 0.9f, 0.7f);
+        LinearLayout.LayoutParams ackLp = new LinearLayout.LayoutParams(dp(34), dp(34));
+        ackLp.leftMargin = dp(8);
+        card.addView(ack, ackLp);
 
-        TextView subtle = textView("", 10f, FONT_REGULAR, COLOR_MUTED);
-        subtle.setSingleLine(true);
-        subtle.setEllipsize(TextUtils.TruncateAt.END);
-        footer.addView(subtle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        TextView ackBtn = textView("✓ 知道了", 10f, FONT_BOLD, COLOR_NOTE_BADGE_TEXT);
-        ackBtn.setGravity(Gravity.CENTER);
-        ackBtn.setPadding(dp(9), dp(4), dp(9), dp(4));
-        ackBtn.setClickable(true);
-        ackBtn.setFocusable(true);
-        PressMotion.attach(ackBtn, 0.97f, 0.8f);
-        footer.addView(ackBtn, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        return new NotificationHolder(wrapper, timeView, card, appIcon, appName, title,
-                countPill, body, subtle, ackBtn);
+        return new NotificationHolder(wrapper, card, title, body, ack);
     }
 
     private void bindNotification(NotificationHolder holder, Row row) {
         final AgendaFeed.Item item = row.item;
         if (item == null) return;
-        holder.wrapper.setPadding(dp(11), 0, dp(13), entryBottomPadding(row));
-        holder.timeView.setText(item.label == null ? "" : item.label);
-        holder.card.setBackground(roundedStroke(COLOR_NOTE_BG, 16f, COLOR_NOTE_LINE, 1f));
-        holder.card.setPadding(dp(12), dp(11), dp(12), dp(9));
-
-        String app = item.meta == null ? "" : item.meta.trim();
-        if (app.isEmpty()) app = "通知";
-        holder.appName.setText(app);
-        String appKey = (item.packageName == null ? "" : item.packageName) + "|" + app;
-        holder.appIcon.setText(appInitial(app));
-        holder.appIcon.setBackground(rounded(appColor(appKey, app), 10f));
+        holder.wrapper.setPadding(dp(22), 0, dp(22), row.sectionEnd ? dp(8) : 0);
         holder.title.setText(item.title == null ? "" : item.title);
-
-        boolean hasCount = item.groupCount > 1;
-        holder.countPill.setVisibility(hasCount ? View.VISIBLE : View.GONE);
-        if (hasCount) holder.countPill.setText("+" + item.groupCount);
-
         String body = item.body == null ? "" : item.body.trim();
         holder.body.setText(body);
         holder.body.setVisibility(body.isEmpty() ? View.GONE : View.VISIBLE);
-        holder.subtle.setText(hasCount ? item.groupCount + " 条消息合并" : "通知");
-        holder.ackBtn.setBackground(roundedStroke(0xFFFFFFFF, 999f, 0xFFD9E2EE, 1f));
-        holder.ackBtn.setOnClickListener(v -> {
+        holder.ack.setOnClickListener(v -> {
             if (clickSuppressed()) return;
             if (listener != null) listener.onNotificationDismiss(item);
         });
@@ -1391,27 +1238,6 @@ public final class AgendaHomeView extends FrameLayout {
             if (clickSuppressed()) return;
             if (listener != null) listener.onAgendaItemClick(item, row.day);
         });
-    }
-
-    private String appInitial(String appLabel) {
-        String clean = appLabel == null ? "" : appLabel.trim();
-        if (clean.isEmpty()) return "通";
-        int codePoint = clean.codePointAt(0);
-        String first = new String(Character.toChars(codePoint));
-        return first.toUpperCase(Locale.ROOT);
-    }
-
-    private int appColor(String seed, String appLabel) {
-        String app = appLabel == null ? "" : appLabel;
-        String raw = seed == null ? "" : seed.toLowerCase(Locale.ROOT);
-        if (app.contains("微信") || raw.contains("tencent.mm")) return 0xFF5E9A74;
-        if (app.toLowerCase(Locale.ROOT).contains("bili")
-                || app.contains("哔哩") || raw.contains("bili")) {
-            return 0xFFD68391;
-        }
-        int[] palette = {0xFF7C93AE, 0xFFC0914E, 0xFF9482B0, 0xFF5E9A74, 0xFFD68391};
-        int hash = seed == null ? 0 : seed.hashCode();
-        return palette[Math.floorMod(hash, palette.length)];
     }
 
     // ------------------------------------------------------------------
@@ -1502,18 +1328,18 @@ public final class AgendaHomeView extends FrameLayout {
     private void bindReport(ReportHolder holder, Row row) {
         final AgendaFeed.Item item = row.item;
         if (item == null) return;
-        holder.wrapper.setPadding(dp(11), 0, dp(13), entryBottomPadding(row));
-        holder.timeView.setText(item.label == null ? "" : item.label);
-        boolean reply = item.kind == AgendaFeed.KIND_REPLY;
-        holder.badge.setText(reply ? "✦ AGENT 回复" : "✦ AGENT 报告");
+        holder.wrapper.setPadding(dp(22), 0, dp(22), row.sectionEnd ? dp(10) : dp(3));
+        holder.timeView.setVisibility(View.GONE);
+        holder.badge.setVisibility(View.GONE);
         holder.title.setText(item.title == null ? "" : item.title);
         String subtitle = item.subtitle == null ? "" : item.subtitle.trim();
         holder.body.setText(subtitle);
         holder.body.setVisibility(subtitle.isEmpty() ? View.GONE : View.VISIBLE);
-        holder.card.setPadding(dp(13), dp(12), dp(13), dp(8));
-        holder.card.setBackground(roundedStroke(COLOR_REPORT_BG, 18f,
-                COLOR_REPORT_LINE, 1f));
-
+        holder.card.setPadding(0, dp(6), 0, dp(2));
+        holder.card.setBackground(null);
+        holder.readBtn.setText("阅读");
+        holder.readBtn.setTextColor(COLOR_ACCENT);
+        holder.archiveBtn.setText("归档");
         holder.readBtn.setOnClickListener(v -> {
             if (clickSuppressed()) return;
             if (listener != null) listener.onAgendaItemClick(item, row.day);
@@ -1551,20 +1377,17 @@ public final class AgendaHomeView extends FrameLayout {
         head.setGravity(Gravity.CENTER_VERTICAL);
         card.addView(head, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        head.addView(typeBadge("日程", COLOR_EVENT_BADGE_TEXT, COLOR_EVENT_BADGE_BG),
-                new LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        TextView title = textView("", 13.5f, FONT_BOLD, COLOR_INK);
+        head.setVisibility(View.GONE);
+        TextView title = textView("", 14f, FONT_BOLD, COLOR_INK);
         title.setSingleLine(true);
         title.setEllipsize(TextUtils.TruncateAt.END);
         LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        titleLp.topMargin = dp(6);
+        titleLp.topMargin = dp(0);
         card.addView(title, titleLp);
 
-        TextView body = textView("", 12f, FONT_REGULAR, 0xFF7F6C4C);
-        body.setLineSpacing(0f, 1.3f);
+        TextView body = textView("", 12.2f, FONT_REGULAR, COLOR_MUTED);
+        body.setLineSpacing(0f, 1.35f);
         body.setMaxLines(2);
         body.setEllipsize(TextUtils.TruncateAt.END);
         LinearLayout.LayoutParams bodyLp = new LinearLayout.LayoutParams(
@@ -1577,10 +1400,10 @@ public final class AgendaHomeView extends FrameLayout {
     private void bindEvent(EventHolder holder, Row row) {
         final AgendaFeed.Item item = row.item;
         if (item == null) return;
-        holder.wrapper.setPadding(dp(11), 0, dp(13), entryBottomPadding(row));
-        holder.timeView.setText(item.label == null ? "" : item.label);
-        holder.card.setBackground(roundedStroke(COLOR_EVENT_BG, 16f, COLOR_EVENT_LINE, 1f));
-        holder.card.setPadding(dp(12), dp(11), dp(12), dp(10));
+        holder.wrapper.setPadding(dp(22), 0, dp(22), row.sectionEnd ? dp(10) : dp(3));
+        holder.timeView.setVisibility(View.GONE);
+        holder.card.setBackground(null);
+        holder.card.setPadding(0, dp(6), 0, dp(2));
         holder.title.setText(item.title == null ? "" : item.title);
         String note = item.subtitle == null ? "" : item.subtitle.trim();
         if (note.isEmpty() && item.body != null) note = item.body.trim();
@@ -1658,14 +1481,17 @@ public final class AgendaHomeView extends FrameLayout {
     private void bindSurface(SurfaceHolder holder, Row row) {
         final AgendaFeed.Item item = row.item;
         if (item == null) return;
-        holder.wrapper.setPadding(dp(11), 0, dp(13), entryBottomPadding(row));
-        holder.timeView.setText(item.label == null ? "" : item.label);
-        holder.card.setBackground(roundedStroke(0xFFFFFCF7, 18f, COLOR_LINE, 1f));
-        holder.card.setPadding(dp(13), dp(12), dp(13), dp(9));
+        holder.wrapper.setPadding(dp(22), 0, dp(22), row.sectionEnd ? dp(10) : dp(3));
+        holder.timeView.setVisibility(View.GONE);
+        holder.badge.setVisibility(View.GONE);
+        holder.card.setBackground(null);
+        holder.card.setPadding(0, dp(6), 0, dp(2));
         String label = item.meta == null || item.meta.trim().isEmpty()
                 ? AgendaFeed.surfaceTypeLabel(item.surface == null ? "" : item.surface.type)
                 : item.meta.trim();
         holder.badge.setText(label);
+        holder.readBtn.setText("查看");
+        holder.readBtn.setTextColor(COLOR_ACCENT);
         holder.title.setText(item.title == null ? "" : item.title);
         String body = item.subtitle == null ? "" : item.subtitle.trim();
         if (body.isEmpty() && item.body != null) body = item.body.trim();

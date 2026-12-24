@@ -1,29 +1,30 @@
 package com.cream.launcher;
 
 import android.Manifest;
+import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Insets;
-import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.text.Editable;
 import android.text.TextWatcher;
 import android.util.Log;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
+import android.view.animation.DecelerateInterpolator;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.annotation.Nullable;
@@ -31,14 +32,10 @@ import androidx.annotation.Nullable;
 import java.util.UUID;
 
 /**
- * Floating agent conversation summoned from any app through the accessibility
- * bubble. It uses a translucent host window and renders the conversation inside
- * a rounded card with visible margins, so the app underneath stays visible
- * around it and closing returns straight to that app.
- *
- * <p>Every launch owns a fresh backend conversation displayed by the same
- * database-driven viewer used by the launcher page. An untouched conversation
- * is discarded on close.</p>
+ * Compact, flat floating quick-dialog summoned from the floating dock.
+ * It is a floating paper slip over the current app: small radius, hairline
+ * border, no shadow, flat scrim, content-sized height (capped by a scroll
+ * area), and a short rise + fade entrance with an accent tick that draws in.
  */
 public final class AgentOverlayActivity extends Activity {
     private static final String TAG = "CreamAgentOverlay";
@@ -51,10 +48,43 @@ public final class AgentOverlayActivity extends Activity {
         return showing;
     }
 
+    private String taskId = "";
+    @Nullable
+    private AgentRun run;
+    @Nullable
+    private AgentChatController controller;
+    @Nullable
+    private View scrim;
+    @Nullable
+    private FrameLayout stage;
+    @Nullable
+    private FrameLayout card;
+    @Nullable
+    private View panelRoot;
+    @Nullable
+    private View tick;
+    @Nullable
+    private MaxHeightScrollView overlayScroll;
+    @Nullable
+    private EditText inputField;
+    @Nullable
+    private ImageView micButton;
+    @Nullable
+    private VoiceInput voiceInput;
+    private boolean voiceMode;
+    private boolean autoVoicePending;
+    private boolean pendingVoiceStart;
+    private boolean dismissing;
+    private boolean entrancePlayed;
+    @Nullable
+    private String initialText;
+    private boolean initialTextSent;
+
     @Override
     protected void onResume() {
         super.onResume();
         showing = true;
+        playEntrance();
         if (autoVoicePending) {
             autoVoicePending = false;
             if (card != null) {
@@ -70,7 +100,7 @@ public final class AgentOverlayActivity extends Activity {
                 card.postDelayed(() -> {
                     if (isFinishing() || isDestroyed() || controller == null) return;
                     controller.submitText(prompt);
-                }, 280L);
+                }, 200L);
             }
         }
     }
@@ -80,27 +110,6 @@ public final class AgentOverlayActivity extends Activity {
         showing = false;
         super.onPause();
     }
-
-    private String taskId = "";
-    @Nullable
-    private AgentRun run;
-    @Nullable
-    private AgentChatController controller;
-    private FrameLayout stage;
-    private FrameLayout card;
-    private int statusBarInsetPx;
-    @Nullable
-    private EditText inputField;
-    @Nullable
-    private ImageView micButton;
-    @Nullable
-    private VoiceInput voiceInput;
-    private boolean voiceMode;
-    private boolean autoVoicePending;
-    private boolean pendingVoiceStart;
-    @Nullable
-    private String initialText;
-    private boolean initialTextSent;
 
     /** Opens a fresh floating conversation over the current app (text keyboard mode). */
     static void open(Context context) {
@@ -130,9 +139,6 @@ public final class AgentOverlayActivity extends Activity {
             if (initialPrompt != null && !initialPrompt.trim().isEmpty()) {
                 intent.putExtra(EXTRA_INITIAL_TEXT, initialPrompt.trim());
             }
-            // Always replace any previous overlay conversation with a fresh one;
-            // the overlay lives in its own task so this never touches the
-            // launcher or the app underneath.
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
             context.startActivity(intent);
         } catch (Throwable error) {
@@ -156,6 +162,7 @@ public final class AgentOverlayActivity extends Activity {
         window.setNavigationBarColor(Color.TRANSPARENT);
         window.setDecorFitsSystemWindows(false);
         try {
+            window.setWindowAnimations(0);
             window.setNavigationBarContrastEnforced(false);
         } catch (Throwable ignored) {
         }
@@ -171,21 +178,25 @@ public final class AgentOverlayActivity extends Activity {
 
         setContentView(R.layout.agent_overlay_page);
         final View root = findViewById(R.id.agent_overlay_root);
-        final View scrim = findViewById(R.id.agent_overlay_scrim);
+        scrim = findViewById(R.id.agent_overlay_scrim);
         stage = findViewById(R.id.agent_overlay_stage);
         card = findViewById(R.id.agent_overlay_card);
 
-        View pageRoot = getLayoutInflater().inflate(R.layout.agent_page, card, false);
-        card.addView(pageRoot);
+        panelRoot = getLayoutInflater().inflate(R.layout.agent_overlay_panel, card, false);
+        card.addView(panelRoot);
+        tick = panelRoot.findViewById(R.id.agent_overlay_tick);
+        View scroll = panelRoot.findViewById(R.id.agent_scroll);
+        if (scroll instanceof MaxHeightScrollView) {
+            overlayScroll = (MaxHeightScrollView) scroll;
+        }
 
-        scrim.setOnClickListener(v -> finish());
+        if (scrim != null) scrim.setOnClickListener(v -> dismissAnimated());
 
         stage.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop,
                                           oldRight, oldBottom) -> updateCardBounds());
         root.setOnApplyWindowInsetsListener((v, insets) -> {
             Insets bars = insets.getInsets(
                     WindowInsets.Type.systemBars() | WindowInsets.Type.ime());
-            statusBarInsetPx = bars.top;
             if (stage != null) stage.setPadding(0, 0, 0, bars.bottom);
             updateCardBounds();
             return WindowInsets.CONSUMED;
@@ -197,18 +208,14 @@ public final class AgentOverlayActivity extends Activity {
         run = runtime.getOrCreateRun(taskId, "");
         final AgentRun activeRun = run;
 
-        final TextView headerTitle = pageRoot.findViewById(R.id.agent_header_title);
-        headerTitle.setText("快捷对话");
-
-        controller = new AgentChatController(this, pageRoot, runtime.host(), taskId, "",
+        controller = new AgentChatController(this, panelRoot, runtime.host(), taskId, "",
                 () -> {
-                    // CLEAR: end this conversation and drop the run.
                     if (activeRun != null) activeRun.stopByUser("clear");
                     run = null;
                     runtime.removeRun(taskId);
-                    finish();
+                    dismissAnimated();
                 },
-                this::finish,
+                this::dismissAnimated,
                 reply -> {
                 },
                 () -> {
@@ -224,10 +231,10 @@ public final class AgentOverlayActivity extends Activity {
             }
         });
 
-        View back = pageRoot.findViewById(R.id.agent_back);
-        if (back != null) back.setOnClickListener(v -> finish());
+        View back = panelRoot.findViewById(R.id.agent_back);
+        if (back != null) back.setOnClickListener(v -> dismissAnimated());
 
-        final EditText input = pageRoot.findViewById(R.id.agent_input);
+        final EditText input = panelRoot.findViewById(R.id.agent_input);
         if (input != null) {
             input.addTextChangedListener(new TextWatcher() {
                 @Override
@@ -244,9 +251,7 @@ public final class AgentOverlayActivity extends Activity {
                     String text = s == null ? "" : s.toString().replaceAll("\\s+", " ").trim();
                     if (text.isEmpty()) return;
                     if (text.length() > 80) text = text.substring(0, 80) + "…";
-                    String labeled = HistoryLabels.self(text);
-                    activeRun.ensureTitle(labeled);
-                    headerTitle.setText(labeled);
+                    activeRun.ensureTitle(HistoryLabels.self(text));
                 }
             });
             if (!voiceMode && !autoSend) {
@@ -269,6 +274,84 @@ public final class AgentOverlayActivity extends Activity {
         inputField = input;
         setupVoiceInput(input);
         if (voiceMode) autoVoicePending = true;
+        overridePendingTransition(0, 0);
+    }
+
+    // ------------------------------------------------------------------ entrance / exit motion
+
+    private void playEntrance() {
+        if (entrancePlayed || card == null) return;
+        entrancePlayed = true;
+        final FrameLayout cardView = card;
+        final View scrimView = scrim;
+        final View tickView = tick;
+        final float rise = dp(10);
+        cardView.setAlpha(0f);
+        cardView.setTranslationY(rise);
+        if (scrimView != null) scrimView.setAlpha(0f);
+        if (tickView != null) {
+            ViewGroup.LayoutParams lp = tickView.getLayoutParams();
+            lp.width = 0;
+            tickView.setLayoutParams(lp);
+        }
+        cardView.post(() -> {
+            if (isFinishing() || isDestroyed() || dismissing) return;
+            if (scrimView != null) {
+                scrimView.animate().alpha(1f).setDuration(180L)
+                        .setInterpolator(new DecelerateInterpolator()).start();
+            }
+            cardView.animate().alpha(1f).translationY(0f).setDuration(260L)
+                    .setInterpolator(new DecelerateInterpolator()).start();
+            if (tickView != null) {
+                tickView.postDelayed(() -> {
+                    if (isFinishing() || isDestroyed() || dismissing) return;
+                    ValueAnimator anim = ValueAnimator.ofInt(0, dp(20));
+                    anim.setDuration(220L);
+                    anim.setInterpolator(new DecelerateInterpolator());
+                    anim.addUpdateListener(a -> {
+                        if (dismissing) return;
+                        ViewGroup.LayoutParams lp = tickView.getLayoutParams();
+                        lp.width = (Integer) a.getAnimatedValue();
+                        tickView.setLayoutParams(lp);
+                    });
+                    anim.start();
+                }, 40L);
+            }
+        });
+    }
+
+    private void dismissAnimated() {
+        if (dismissing || isFinishing()) return;
+        dismissing = true;
+        if (voiceInput != null) voiceInput.cancel();
+        if (card != null) {
+            card.animate().cancel();
+            card.animate().alpha(0f).translationY(dp(4)).setDuration(120L)
+                    .withEndAction(this::finishNow).start();
+            if (scrim != null) {
+                scrim.animate().cancel();
+                scrim.animate().alpha(0f).setDuration(120L).start();
+            }
+        } else {
+            finishNow();
+        }
+    }
+
+    private void finishNow() {
+        if (!isFinishing()) {
+            super.finish();
+            overridePendingTransition(0, 0);
+        }
+    }
+
+    @Override
+    public void finish() {
+        dismissAnimated();
+    }
+
+    @Override
+    public void onBackPressed() {
+        dismissAnimated();
     }
 
     // ------------------------------------------------------------------ voice input
@@ -306,21 +389,16 @@ public final class AgentOverlayActivity extends Activity {
             LinearLayout row = (LinearLayout) parent;
             ImageView mic = new ImageView(this);
             mic.setImageResource(R.drawable.ic_mic);
-            mic.setColorFilter(getColor(R.color.accent));
+            mic.setColorFilter(getColor(R.color.agent_flat_text));
             mic.setContentDescription("语音输入");
             mic.setClickable(true);
             mic.setFocusable(true);
-            mic.setPadding(dp(10), dp(10), dp(10), dp(10));
-            GradientDrawable micBg = new GradientDrawable();
-            micBg.setShape(GradientDrawable.OVAL);
-            micBg.setColor(0xFFFBEFE4);
-            micBg.setStroke(Math.max(1, dp(1)), 0xFFF4DAC8);
-            mic.setBackground(micBg);
+            mic.setPadding(dp(8), dp(8), dp(8), dp(8));
             mic.setOnClickListener(v -> onMicTapped());
-            int size = dp(38);
+            int size = dp(32);
             LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(size, size);
-            mlp.leftMargin = dp(6);
-            mlp.rightMargin = dp(5);
+            mlp.leftMargin = dp(2);
+            mlp.rightMargin = dp(2);
             int index = row.indexOfChild(input);
             row.addView(mic, index + 1, mlp);
             micButton = mic;
@@ -376,17 +454,17 @@ public final class AgentOverlayActivity extends Activity {
         int tint;
         String description;
         if (state == VoiceInput.STATE_RECORDING) {
-            tint = getColor(R.color.accent);
+            tint = getColor(R.color.agent_flat_accent);
             description = "结束语音输入";
         } else if (state == VoiceInput.STATE_TRANSCRIBING) {
-            tint = getColor(R.color.muted);
+            tint = getColor(R.color.agent_flat_muted);
             description = "正在转写";
         } else {
-            tint = getColor(R.color.accent);
+            tint = getColor(R.color.agent_flat_text);
             description = "语音输入";
         }
         micButton.setColorFilter(tint);
-        micButton.setAlpha(state == VoiceInput.STATE_TRANSCRIBING ? 0.6f : 1f);
+        micButton.setAlpha(state == VoiceInput.STATE_TRANSCRIBING ? 0.55f : 1f);
         micButton.setContentDescription(description);
         micButton.animate().cancel();
         micButton.animate()
@@ -396,11 +474,11 @@ public final class AgentOverlayActivity extends Activity {
                 .start();
         if (inputField != null) {
             if (state == VoiceInput.STATE_RECORDING) {
-                inputField.setHint("正在收音，再点麦克风结束");
+                inputField.setHint("正在收音…");
             } else if (state == VoiceInput.STATE_TRANSCRIBING) {
                 inputField.setHint("正在转写…");
             } else {
-                inputField.setHint(R.string.agent_input_hint);
+                inputField.setHint(R.string.agent_reply_hint);
             }
         }
     }
@@ -426,43 +504,40 @@ public final class AgentOverlayActivity extends Activity {
         }
     }
 
-    /** Sizes the floating card with clear margins around the app underneath. */
+    /** Sizes the compact, content-height floating dialog and caps its scroll area. */
     private void updateCardBounds() {
         if (stage == null || card == null) return;
         int availW = stage.getWidth() - stage.getPaddingLeft() - stage.getPaddingRight();
         int availH = stage.getHeight() - stage.getPaddingTop() - stage.getPaddingBottom();
         if (availW <= 0 || availH <= 0) return;
 
-        int side = dp(14);
-        int bottom = dp(14);
-        int top = Math.max(statusBarInsetPx + dp(18), Math.round(availH * 0.17f));
-        if (availH - top - bottom < dp(240)) {
-            top = Math.max(statusBarInsetPx + dp(8), Math.round(availH * 0.06f));
+        int side = dp(18);
+        int width = Math.max(dp(220), availW - side * 2);
+        if (overlayScroll != null) {
+            int maxScroll = Math.max(dp(96), Math.round(availH * 0.44f));
+            overlayScroll.setMaxHeight(maxScroll);
         }
-        int width = Math.max(dp(240), availW - side * 2);
-        int height = Math.max(1, availH - top - bottom);
 
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) card.getLayoutParams();
-        if (lp.width == width && lp.height == height
-                && lp.bottomMargin == bottom && lp.gravity == (Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL)) {
+        if (lp.width == width && lp.height == ViewGroup.LayoutParams.WRAP_CONTENT
+                && lp.gravity == Gravity.CENTER) {
             return;
         }
         lp.width = width;
-        lp.height = height;
-        lp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+        lp.height = ViewGroup.LayoutParams.WRAP_CONTENT;
+        lp.gravity = Gravity.CENTER;
         lp.leftMargin = 0;
         lp.rightMargin = 0;
-        lp.bottomMargin = bottom;
+        lp.topMargin = 0;
+        lp.bottomMargin = 0;
         card.setLayoutParams(lp);
     }
 
     @Override
     protected void onStop() {
         if (voiceInput != null) voiceInput.cancel();
-        // Leaving an untouched conversation (e.g. pressing Home) discards the
-        // empty run instead of leaving a blank entry in the chat list.
         if (!isFinishing() && run != null && !run.isWorking() && !run.hasMessages()) {
-            finish();
+            dismissAnimated();
         }
         super.onStop();
     }

@@ -82,22 +82,30 @@ public final class AgentSurfaceRenderer {
     private View build() {
         LinearLayout root = new LinearLayout(activity);
         root.setOrientation(LinearLayout.VERTICAL);
+        boolean inlineChecklist = mode == Mode.INLINE
+                && AgentSurface.TYPE_CHECKLIST.equals(surface.type);
+        boolean inlineReply = mode == Mode.INLINE
+                && AgentSurface.TYPE_REPLY.equals(surface.type);
         if (mode == Mode.INLINE) {
-            root.setBackgroundResource(AgentSurface.TYPE_CHECKLIST.equals(surface.type)
-                    ? R.drawable.agent_todo_card_bg
-                    : (AgentSurface.TYPE_REPORT.equals(surface.type)
-                    || AgentSurface.TYPE_ALERT.equals(surface.type)
-                    || AgentSurface.TYPE_CONFIRMATION.equals(surface.type))
-                    ? R.drawable.agent_report_card_bg : R.drawable.agent_card_bg);
-            root.setPadding(dp(13), dp(10), dp(13), dp(11));
+            if (inlineChecklist || inlineReply) {
+                root.setBackground(null);
+                root.setPadding(0, 0, 0, 0);
+            } else {
+                root.setBackgroundResource(R.drawable.agent_card_bg);
+                root.setPadding(dp(13), dp(10), dp(13), dp(11));
+            }
         } else if (mode == Mode.HOME) {
             // The home deck supplies the card surface, padding and actions.
             root.setPadding(0, 0, 0, 0);
         } else {
             root.setPadding(0, dp(18), 0, dp(14));
         }
-        if (mode == Mode.INLINE && AgentSurface.TYPE_CHECKLIST.equals(surface.type)) {
+        if (inlineChecklist) {
             checklistCard(root);
+            return root;
+        }
+        if (inlineReply) {
+            reply(root);
             return root;
         }
 
@@ -215,12 +223,14 @@ public final class AgentSurfaceRenderer {
         String bodyText = clip(payload.optString("text", ""), 12000);
         if (bodyText.isEmpty()) return;
         boolean inline = mode == Mode.INLINE;
-        TextView body = text("", inline ? 14.2f : 17f, ink);
-        body.setLineSpacing(0f, inline ? 1.62f : 1.35f);
+        TextView body = text("", inline ? 15f : 17f, inline
+                ? activity.getColor(R.color.agent_flat_ink) : ink);
+        body.setLineSpacing(0f, inline ? 1.55f : 1.35f);
         if (inline) {
             body.setJustificationMode(android.text.Layout.JUSTIFICATION_MODE_INTER_WORD);
+            body.setBreakStrategy(android.text.Layout.BREAK_STRATEGY_HIGH_QUALITY);
         }
-        body.setPadding(0, inline ? dp(5) : dp(8), 0, dp(4));
+        body.setPadding(0, 0, 0, dp(4));
         body.setTextIsSelectable(true);
         MarkdownRenderer.setMarkdown(body, bodyText);
         root.addView(body, matchWrap());
@@ -529,41 +539,24 @@ public final class AgentSurfaceRenderer {
         }
     }
 
-    /** Compact checklist that mirrors the home page's green TODO card. */
+    /** Minimal flat checklist: hairlines + circle + text, no labels or counters. */
     private void checklistCard(LinearLayout root) {
         JSONArray items = payload.optJSONArray("items");
         int total = items == null ? 0 : items.length();
-        int done = 0;
-        for (int i = 0; i < total; i++) {
-            JSONObject item = items == null ? null : items.optJSONObject(i);
-            if (item != null && item.optBoolean("done", false)) done++;
-        }
-        int todoText = activity.getColor(R.color.agent_todo_text);
-        int todoDot = 0xFF7F9F6D;
-        LinearLayout head = new LinearLayout(activity);
-        head.setOrientation(LinearLayout.HORIZONTAL);
-        head.setGravity(Gravity.CENTER_VERTICAL);
-        TextView chip = new TextView(activity);
-        chip.setText("待办");
-        chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f);
-        chip.setTypeface(Fonts.bold());
-        chip.setTextColor(todoText);
-        chip.setIncludeFontPadding(false);
-        chip.setPadding(dp(8), dp(3), dp(8), dp(3));
-        chip.setBackground(rounded(activity.getColor(R.color.agent_todo_badge),
-                0, 6f));
-        head.addView(chip, wrap());
-        View spacer = new View(activity);
-        head.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
-        TextView count = new TextView(activity);
-        count.setText(done + " / " + total + " 已完成");
-        count.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f);
-        count.setTypeface(Fonts.bold());
-        count.setTextColor(todoText);
-        count.setIncludeFontPadding(false);
-        head.addView(count, wrap());
-        root.addView(head, matchWrap());
-
+        int flatLine = activity.getColor(R.color.agent_flat_line);
+        int flatInk = activity.getColor(R.color.agent_flat_ink);
+        int flatSage = activity.getColor(R.color.agent_flat_sage);
+        int flatMuted = activity.getColor(R.color.agent_flat_muted);
+        root.setBackground(null);
+        root.setPadding(0, 0, 0, 0);
+        View top = new View(activity);
+        top.setBackgroundColor(flatLine);
+        root.addView(top, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
+        LinearLayout rows = new LinearLayout(activity);
+        rows.setOrientation(LinearLayout.VERTICAL);
+        rows.setPadding(0, dp(5), 0, dp(5));
+        root.addView(rows, matchWrap());
         int limit = mode == Mode.FULL ? 40 : 6;
         for (int i = 0; i < total && i < limit; i++) {
             JSONObject item = items == null ? null : items.optJSONObject(i);
@@ -574,49 +567,37 @@ public final class AgentSurfaceRenderer {
             if (itemText.isEmpty()) continue;
             LinearLayout row = new LinearLayout(activity);
             row.setOrientation(LinearLayout.HORIZONTAL);
-            row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setPadding(0, dp(5), 0, dp(5));
+            row.setGravity(Gravity.TOP);
+            row.setPadding(dp(2), dp(5), dp(2), dp(5));
             View box = new View(activity);
             GradientDrawable circle = new GradientDrawable();
             circle.setShape(GradientDrawable.OVAL);
-            circle.setStroke(dp(1.5f), todoDot);
-            if (itemDone) circle.setColor(todoDot);
-            else circle.setColor(android.graphics.Color.TRANSPARENT);
+            circle.setStroke(dp(1.35f), flatSage);
+            circle.setColor(itemDone ? flatSage : android.graphics.Color.TRANSPARENT);
             box.setBackground(circle);
-            row.addView(box, new LinearLayout.LayoutParams(dp(14), dp(14)));
+            LinearLayout.LayoutParams boxLp = new LinearLayout.LayoutParams(dp(13), dp(13));
+            boxLp.topMargin = dp(2);
+            row.addView(box, boxLp);
             TextView labelView = new TextView(activity);
             labelView.setText(itemText);
             labelView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.2f);
-            labelView.setTextColor(activity.getColor(R.color.ink));
+            labelView.setTextColor(itemDone ? flatMuted : flatInk);
             labelView.setIncludeFontPadding(false);
-            labelView.setLineSpacing(0f, 1.32f);
-            labelView.setPadding(dp(8), 0, 0, 0);
+            labelView.setLineSpacing(0f, 1.45f);
+            labelView.setPadding(dp(9), 0, 0, 0);
             if (itemDone) {
-                labelView.setTextColor(muted);
                 labelView.setPaintFlags(labelView.getPaintFlags()
                         | android.graphics.Paint.STRIKE_THRU_TEXT_FLAG);
             }
             row.addView(labelView, new LinearLayout.LayoutParams(0,
                     ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
             click(row, () -> callbacks.onAction(surface, "toggle", id));
-            root.addView(row, matchWrap());
+            rows.addView(row, matchWrap());
         }
-        if (total > limit) {
-            TextView more = text("还有 " + (total - limit) + " 项", 11f, muted);
-            more.setPadding(0, dp(4), 0, 0);
-            root.addView(more, matchWrap());
-        }
-        View footLine = new View(activity);
-        footLine.setBackgroundColor(0xFFD2E2C8);
-        LinearLayout.LayoutParams lineLp = matchWrap();
-        lineLp.topMargin = dp(5);
-        root.addView(footLine, lineLp);
-        footLine.getLayoutParams().height = dp(1);
-        TextView totalView = text("共 " + total + " 项", 9.5f, todoText);
-        totalView.setGravity(Gravity.END);
-        LinearLayout.LayoutParams totalLp = matchWrap();
-        totalLp.topMargin = dp(5);
-        root.addView(totalView, totalLp);
+        View bottom = new View(activity);
+        bottom.setBackgroundColor(flatLine);
+        root.addView(bottom, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(1)));
     }
 
     private GradientDrawable rounded(int fill, int stroke, float radiusDp) {
