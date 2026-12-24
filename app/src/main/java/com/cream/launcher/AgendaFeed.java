@@ -93,8 +93,9 @@ final class AgendaFeed {
         feed.builtAt = now;
         ZoneId zone = ZoneId.systemDefault();
         LocalDate today = LocalDate.now(zone);
-        LocalDate minDate = today.minusDays(14);
-        LocalDate maxDate = today.plusDays(4);
+        // Default home window: 1 day back (yesterday) and 5 days forward.
+        LocalDate minDate = today.minusDays(1);
+        LocalDate maxDate = today.plusDays(5);
         List<Item> candidates = new ArrayList<>();
 
         // 1. To-dos: one checklist card per creation day with the actual items
@@ -104,7 +105,7 @@ final class AgendaFeed {
             for (MiniAppStore.Todo todo : store.todos()) {
                 if (todo == null || todo.text == null || todo.text.trim().isEmpty()) continue;
                 LocalDate date = dateOf(todo.created, zone);
-                if (date == null || date.isBefore(minDate) || date.isAfter(today.plusDays(60))) {
+                if (date == null || date.isBefore(minDate) || date.isAfter(maxDate)) {
                     continue;
                 }
                 List<MiniAppStore.Todo> group = todoGroups.get(date);
@@ -134,8 +135,8 @@ final class AgendaFeed {
             }
 
             // 2. Calendar events inside the visible range (recurrence handled by the store).
-            LocalDate eventStart = today.minusDays(14);
-            LocalDate eventEnd = today.plusDays(60);
+            LocalDate eventStart = minDate;
+            LocalDate eventEnd = maxDate;
             for (MiniAppStore.CalendarOccurrence occurrence
                     : store.calendarOccurrences(eventStart.toString(), eventEnd.toString())) {
                 MiniAppStore.CalendarEvent event = occurrence.event;
@@ -260,7 +261,7 @@ final class AgendaFeed {
                     // Older active reports are clamped to the start of the window.
                     date = minDate;
                 }
-                if (date.isAfter(today.plusDays(60))) date = today.plusDays(60);
+                if (date.isAfter(maxDate)) date = maxDate;
 
                 Item item;
                 if (isReportLike(surface)) {
@@ -287,11 +288,12 @@ final class AgendaFeed {
             }
         }
 
-        // Clamp old reports/todos to the start edge and extend the future edge for events.
+        // Clamp any stray items to the visible window; the range itself stays
+        // fixed at yesterday..today+5 so far-future events never stretch it.
         for (Item item : candidates) {
             if (item.date == null) continue;
             if (item.date.isBefore(minDate)) item.date = minDate;
-            if (item.date.isAfter(maxDate)) maxDate = item.date;
+            if (item.date.isAfter(maxDate)) item.date = maxDate;
         }
         // Fill every day in the visible range so quiet days still appear faded.
         TreeMap<LocalDate, Day> byDate = new TreeMap<>();

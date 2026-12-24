@@ -514,6 +514,10 @@ public final class AgentChatController {
     private void submit() {
         String text = input.getText().toString().trim();
         if (text.isEmpty()) return;
+        if (engine.isWorking() || screenContextBusy) {
+            Toast.makeText(activity, "正在处理上一条，请稍候", Toast.LENGTH_SHORT).show();
+            return;
+        }
         submitText(text);
     }
 

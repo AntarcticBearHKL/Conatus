@@ -297,7 +297,6 @@ public class MainActivity extends Activity implements LifecycleOwner {
         @Override
         public void onOpened() {
             refreshDrawerChats();
-            if (agendaHome != null) agendaHome.requestBackdropCapture();
             AgentLauncherOverlay.setHomeDrawerOpen(true);
             updateSystemGestureExclusion();
         }
@@ -2703,7 +2702,6 @@ public class MainActivity extends Activity implements LifecycleOwner {
     public void onConfigurationChanged(android.content.res.Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
         if (homeDrawer != null) homeDrawer.post(homeDrawer::refreshScreenMetrics);
-        if (agendaHome != null) agendaHome.post(agendaHome::requestBackdropCapture);
     }
 
     @Override

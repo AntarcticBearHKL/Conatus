@@ -8,7 +8,7 @@
 
     <FrameLayout
         android:layout_width="match_parent"
-        android:layout_height="34dp">
+        android:layout_height="40dp">
 
         <View
             android:id="@+id/agent_overlay_tick"
@@ -16,16 +16,15 @@
             android:layout_height="2dp"
             android:layout_gravity="top|start"
             android:layout_marginStart="14dp"
-            android:layout_marginTop="12dp"
+            android:layout_marginTop="13dp"
             android:background="@color/agent_flat_accent" />
 
         <FrameLayout
             android:id="@+id/agent_back"
-            android:layout_width="30dp"
-            android:layout_height="30dp"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
             android:layout_gravity="top|end"
-            android:layout_marginTop="4dp"
-            android:layout_marginEnd="6dp"
+            android:layout_marginEnd="2dp"
             android:clickable="true"
             android:contentDescription="关闭"
             android:focusable="true">
@@ -72,7 +71,7 @@
         android:gravity="center_vertical"
         android:orientation="horizontal"
         android:paddingStart="14dp"
-        android:paddingEnd="8dp">
+        android:paddingEnd="4dp">
 
         <EditText
             android:id="@+id/agent_input"
@@ -96,20 +95,26 @@
 
         <FrameLayout
             android:id="@+id/agent_send"
-            android:layout_width="28dp"
-            android:layout_height="28dp"
-            android:layout_marginStart="6dp"
-            android:background="@drawable/agent_send_btn_bg"
+            android:layout_width="40dp"
+            android:layout_height="match_parent"
+            android:layout_marginStart="2dp"
             android:clickable="true"
             android:contentDescription="发送"
             android:focusable="true">
 
-            <ImageView
-                android:layout_width="13dp"
-                android:layout_height="13dp"
+            <FrameLayout
+                android:layout_width="28dp"
+                android:layout_height="28dp"
                 android:layout_gravity="center"
-                android:contentDescription="@null"
-                android:src="@drawable/ic_agent_send" />
+                android:background="@drawable/agent_send_btn_bg">
+
+                <ImageView
+                    android:layout_width="13dp"
+                    android:layout_height="13dp"
+                    android:layout_gravity="center"
+                    android:contentDescription="@null"
+                    android:src="@drawable/ic_agent_send" />
+            </FrameLayout>
         </FrameLayout>
     </LinearLayout>
 </LinearLayout>

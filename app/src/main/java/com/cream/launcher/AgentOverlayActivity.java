@@ -8,11 +8,13 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Insets;
+import android.graphics.Rect;
 import android.os.Bundle;
 import android.text.Editable;
 import android.text.TextWatcher;
 import android.util.Log;
 import android.view.Gravity;
+import android.view.accessibility.AccessibilityWindowInfo;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
@@ -71,6 +73,7 @@ public final class AgentOverlayActivity extends Activity {
     private ImageView micButton;
     @Nullable
     private VoiceInput voiceInput;
+    private int statusBarInsetPx;
     private boolean voiceMode;
     private boolean autoVoicePending;
     private boolean pendingVoiceStart;
@@ -194,9 +197,14 @@ public final class AgentOverlayActivity extends Activity {
 
         stage.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop,
                                           oldRight, oldBottom) -> updateCardBounds());
+        card.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop,
+                                        oldRight, oldBottom) -> {
+            if ((bottom - top) != (oldBottom - oldTop)) updateCardBounds();
+        });
         root.setOnApplyWindowInsetsListener((v, insets) -> {
             Insets bars = insets.getInsets(
                     WindowInsets.Type.systemBars() | WindowInsets.Type.ime());
+            statusBarInsetPx = bars.top;
             if (stage != null) stage.setPadding(0, 0, 0, bars.bottom);
             updateCardBounds();
             return WindowInsets.CONSUMED;
@@ -393,12 +401,12 @@ public final class AgentOverlayActivity extends Activity {
             mic.setContentDescription("语音输入");
             mic.setClickable(true);
             mic.setFocusable(true);
-            mic.setPadding(dp(8), dp(8), dp(8), dp(8));
+            mic.setPadding(dp(12), dp(12), dp(12), dp(12));
             mic.setOnClickListener(v -> onMicTapped());
-            int size = dp(32);
+            int size = dp(40);
             LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(size, size);
-            mlp.leftMargin = dp(2);
-            mlp.rightMargin = dp(2);
+            mlp.leftMargin = dp(1);
+            mlp.rightMargin = dp(1);
             int index = row.indexOfChild(input);
             row.addView(mic, index + 1, mlp);
             micButton = mic;
@@ -504,6 +512,49 @@ public final class AgentOverlayActivity extends Activity {
         }
     }
 
+    /**
+     * Finds the bounds of a small floating window (e.g. a system PiP video)
+     * that sits above normal app windows. Our dialog is hosted by a regular
+     * Activity, so it must be laid out clear of that rectangle or its buttons
+     * would be covered by the floating player.
+     */
+    @Nullable
+    private Rect floatingObstructionBounds(int screenW, int screenH) {
+        CreamAccessibilityService svc = CreamAccessibilityService.get();
+        if (svc == null) return null;
+        try {
+            java.util.List<AccessibilityWindowInfo> windows = svc.getWindows();
+            if (windows == null) return null;
+            Rect best = null;
+            for (AccessibilityWindowInfo w : windows) {
+                if (w == null) continue;
+                if (w.getType() != AccessibilityWindowInfo.TYPE_APPLICATION) continue;
+                Rect r = new Rect();
+                w.getBoundsInScreen(r);
+                if (r.width() <= 0 || r.height() <= 0) continue;
+                boolean fullWidth = r.width() >= Math.round(screenW * 0.9f);
+                boolean fullHeight = r.height() >= Math.round(screenH * 0.9f);
+                if (fullWidth && fullHeight) continue;
+                if (r.width() < Math.round(screenW * 0.18f)) continue;
+                if (r.height() < Math.round(screenH * 0.08f)) continue;
+                if (best == null
+                        || (long) r.width() * r.height() > (long) best.width() * best.height()) {
+                    best = r;
+                }
+            }
+            return best;
+        } catch (Throwable error) {
+            return null;
+        }
+    }
+
+    private static long overlapArea(int top, int bottom, @Nullable Rect obstruction) {
+        if (obstruction == null) return 0L;
+        int overlapTop = Math.max(top, obstruction.top);
+        int overlapBottom = Math.min(bottom, obstruction.bottom);
+        return overlapBottom > overlapTop ? (long) (overlapBottom - overlapTop) : 0L;
+    }
+
     /** Sizes the compact, content-height floating dialog and caps its scroll area. */
     private void updateCardBounds() {
         if (stage == null || card == null) return;
@@ -513,22 +564,59 @@ public final class AgentOverlayActivity extends Activity {
 
         int side = dp(18);
         int width = Math.max(dp(220), availW - side * 2);
+        int safeTop = statusBarInsetPx + dp(10);
+        int safeBottom = availH - dp(6);
+        int defaultTop = Math.max(statusBarInsetPx + dp(18), Math.round(availH * 0.20f));
+        if (defaultTop + dp(220) > availH) {
+            defaultTop = Math.max(statusBarInsetPx + dp(8), Math.round(availH * 0.06f));
+        }
         if (overlayScroll != null) {
-            int maxScroll = Math.max(dp(96), Math.round(availH * 0.44f));
-            overlayScroll.setMaxHeight(maxScroll);
+            int room = Math.max(dp(96), availH - defaultTop - dp(140));
+            int maxScroll = Math.min(Math.round(availH * 0.34f), room);
+            overlayScroll.setMaxHeight(Math.max(dp(96), maxScroll));
+        }
+
+        Rect obstruction = floatingObstructionBounds(
+                getResources().getDisplayMetrics().widthPixels,
+                getResources().getDisplayMetrics().heightPixels);
+        int estimatedHeight = card.getHeight() > 0 && card.getHeight() <= availH
+                ? card.getHeight()
+                : Math.min(availH - safeTop, dp(85) + Math.round(availH * 0.34f));
+        int top = defaultTop;
+        if (obstruction != null) {
+            int below = obstruction.bottom + dp(12);
+            int above = obstruction.top - dp(12) - estimatedHeight;
+            int centered = Math.max(safeTop, (availH - estimatedHeight) / 2);
+            int[] candidates = {defaultTop, below, above, centered};
+            long bestOverlap = Long.MAX_VALUE;
+            int bestTop = defaultTop;
+            for (int candidate : candidates) {
+                int clamped = Math.max(safeTop, Math.min(Math.max(safeTop, safeBottom - estimatedHeight), candidate));
+                boolean fits = clamped + estimatedHeight <= safeBottom;
+                long overlap = overlapArea(clamped, clamped + estimatedHeight, obstruction);
+                if (!fits) overlap += dp(4000);
+                if (overlap < bestOverlap) {
+                    bestOverlap = overlap;
+                    bestTop = clamped;
+                }
+            }
+            top = bestTop;
+            Log.d(TAG, "dialog top=" + top + " obstruction=" + obstruction.toShortString()
+                    + " h=" + estimatedHeight);
         }
 
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) card.getLayoutParams();
+        int gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
         if (lp.width == width && lp.height == ViewGroup.LayoutParams.WRAP_CONTENT
-                && lp.gravity == Gravity.CENTER) {
+                && lp.gravity == gravity && lp.topMargin == top) {
             return;
         }
         lp.width = width;
         lp.height = ViewGroup.LayoutParams.WRAP_CONTENT;
-        lp.gravity = Gravity.CENTER;
+        lp.gravity = gravity;
         lp.leftMargin = 0;
         lp.rightMargin = 0;
-        lp.topMargin = 0;
+        lp.topMargin = top;
         lp.bottomMargin = 0;
         card.setLayoutParams(lp);
     }

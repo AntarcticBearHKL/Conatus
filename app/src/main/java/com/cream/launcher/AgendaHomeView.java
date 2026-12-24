@@ -1,10 +1,6 @@
 package com.cream.launcher;
 
 import android.content.Context;
-import android.graphics.Bitmap;
-import android.graphics.Canvas;
-import android.graphics.Paint;
-import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Handler;
@@ -29,15 +25,16 @@ import androidx.recyclerview.widget.ItemTouchHelper;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 
 /**
- * The new home: a single calendar-style agenda stream with a type-specific card
- * for to-dos, notifications, agent reports and events, an undo bar, a frosted
- * top veil, a detail popup, and a horizontal swipe into the app list. The
- * frosted bottom dock lives in {@link HomeDrawer}.
+ * Minimal flat home: a solid paper background with a single typographic feed.
+ * Today's header shows the large terracotta date with the weekday and weather
+ * stacked on its right; empty future days collapse to faint compact numerals.
+ * A flat opaque strip sits under the status bar so scrolled content disappears
+ * cleanly, and the undo bar floats above the bottom chat peek.
  */
 public final class AgendaHomeView extends FrameLayout {
 
@@ -54,11 +51,6 @@ public final class AgendaHomeView extends FrameLayout {
 
         /** One or more report cards were archived. */
         void onReportArchive(List<AgendaFeed.Item> items);
-    }
-
-    interface BackdropListener {
-        /** Receives the raw snapshot of the agenda list that frosted views sample. */
-        void onBackdrop(Bitmap bitmap);
     }
 
     private static final int COLOR_PAPER = 0xFFF7F5F1;
@@ -110,9 +102,8 @@ public final class AgendaHomeView extends FrameLayout {
     private final RecyclerView recycler;
     private final LinearLayoutManager layoutManager;
     private final AgendaAdapter adapter = new AgendaAdapter();
-    private final DrawerBlurView topBlur;
+    private final View topVeil;
     private final HeaderHolder stickyHolder;
-    private final Paint copyPaint = new Paint();
 
     private final LinearLayout undoBar;
     private TextView undoText;
@@ -122,10 +113,6 @@ public final class AgendaHomeView extends FrameLayout {
     private Runnable pendingUndo;
 
     private final List<Row> rows = new ArrayList<>();
-    private Bitmap backdrop;
-    private Bitmap topBackdrop;
-    private long lastCaptureMs;
-    private boolean captureScheduled;
     private int stickyHeaderPos = -1;
     @Nullable
     private View stickySourceView;
@@ -149,8 +136,6 @@ public final class AgendaHomeView extends FrameLayout {
 
     @Nullable
     private Listener listener;
-    @Nullable
-    private BackdropListener backdropListener;
 
     public AgendaHomeView(Context context) {
         this(context, null);
@@ -183,16 +168,14 @@ public final class AgendaHomeView extends FrameLayout {
         addView(recycler, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        topBlur = new DrawerBlurView(context);
-        topBlur.setFadeBottom(true);
-        topBlur.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
-        addView(topBlur, new FrameLayout.LayoutParams(
+        topVeil = new View(context);
+        topVeil.setBackgroundColor(COLOR_PAPER);
+        topVeil.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        addView(topVeil, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, topBandHeight, Gravity.TOP));
-        topBlur.setVisibility(View.GONE);
 
-        // Added after the blur veil so that while a day header is pinned at the
-        // top, its opaque background also covers the status bar area with the
-        // same fixed colour.
+        // Added after the solid veil so that while a day header is pinned at the
+        // top, its opaque background also covers the status bar area.
         stickyHolder = buildHeader();
         stickyHolder.wrapper.setBackgroundColor(COLOR_PAPER);
         stickyHolder.wrapper.setLayoutParams(new FrameLayout.LayoutParams(
@@ -210,7 +193,6 @@ public final class AgendaHomeView extends FrameLayout {
         recycler.addOnScrollListener(new RecyclerView.OnScrollListener() {
             @Override
             public void onScrolled(@NonNull RecyclerView rv, int dx, int dy) {
-                scheduleCapture(false);
                 updateStickyHeader();
             }
 
@@ -219,16 +201,11 @@ public final class AgendaHomeView extends FrameLayout {
                 if (newState == RecyclerView.SCROLL_STATE_DRAGGING) {
                     userScrolledSinceAnchor = true;
                 }
-                if (newState == RecyclerView.SCROLL_STATE_IDLE) captureBackdrop(true);
                 updateStickyHeader();
             }
         });
-        recycler.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
-            if ((r - l) != (or - ol) || (b - t) != (ob - ot)) {
-                captureBackdrop(true);
-            }
-            updateStickyHeader();
-        });
+        recycler.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) ->
+                updateStickyHeader());
         applyLayoutMetrics();
         attachNotificationSwipe();
     }
@@ -301,14 +278,6 @@ public final class AgendaHomeView extends FrameLayout {
         this.listener = listener;
     }
 
-    void setBackdropListener(@Nullable BackdropListener listener) {
-        backdropListener = listener;
-    }
-
-    void requestBackdropCapture() {
-        captureBackdrop(true);
-    }
-
     void applySystemInsets(int topInset, int bottomInset) {
         int newBottom = Math.max(dp(12), bottomInset);
         int newTop = Math.max(dp(38), topInset + dp(2));
@@ -319,14 +288,13 @@ public final class AgendaHomeView extends FrameLayout {
         stickyHeaderPos = -1;
         applyLayoutMetrics();
         recycler.post(this::updateStickyHeader);
-        captureBackdrop(true);
     }
 
     private void applyLayoutMetrics() {
-        FrameLayout.LayoutParams topLp = (FrameLayout.LayoutParams) topBlur.getLayoutParams();
+        FrameLayout.LayoutParams topLp = (FrameLayout.LayoutParams) topVeil.getLayoutParams();
         if (topLp.height != topBandHeight) {
             topLp.height = topBandHeight;
-            topBlur.setLayoutParams(topLp);
+            topVeil.setLayoutParams(topLp);
         }
         int padTop = topBandHeight + dp(8);
         int padBottom = dockHeight + dp(24);
@@ -385,7 +353,6 @@ public final class AgendaHomeView extends FrameLayout {
     }
 
     void setFeed(AgendaFeed feed) {
-        int previousTodayRow = todayHeaderRow;
         lastFeed = feed;
         rebuildRows();
         clearStickySource();
@@ -394,24 +361,29 @@ public final class AgendaHomeView extends FrameLayout {
         adapter.notifyDataSetChanged();
         String todayKey = lastTodayKey;
         boolean dayChanged = !todayKey.equals(positionedDay);
-        boolean earlyRowsShifted = !userScrolledSinceAnchor && previousTodayRow >= 0
-                && todayHeaderRow != previousTodayRow;
+        // While the user has not dragged the feed, keep today's header pinned
+        // under the top strip on every refresh so newly arriving rows above
+        // today can never push the anchor two days back.
+        boolean shouldAnchor = todayHeaderRow >= 0
+                && (!hasPositioned || dayChanged || !userScrolledSinceAnchor);
         positionedDay = todayKey;
-        if (todayHeaderRow >= 0 && (!hasPositioned || dayChanged || earlyRowsShifted)) {
-            final int target = todayHeaderRow;
+        final int target = todayHeaderRow;
+        if (shouldAnchor) {
             hasPositioned = true;
             userScrolledSinceAnchor = false;
+            if (layoutManager != null && target < adapter.getItemCount()) {
+                layoutManager.scrollToPositionWithOffset(target, anchorOffset());
+            }
             recycler.post(() -> {
-                if (layoutManager != null && target < adapter.getItemCount()) {
+                if (layoutManager != null && target >= 0 && target < adapter.getItemCount()
+                        && !userScrolledSinceAnchor) {
                     layoutManager.scrollToPositionWithOffset(target, anchorOffset());
                 }
-                captureBackdrop(true);
                 updateStickyHeader();
                 recycler.post(this::updateStickyHeader);
             });
         } else {
             recycler.post(() -> {
-                captureBackdrop(true);
                 updateStickyHeader();
                 recycler.post(this::updateStickyHeader);
             });
@@ -503,7 +475,7 @@ public final class AgendaHomeView extends FrameLayout {
             recycler.smoothScrollBy(0, dy);
         } else {
             recycler.stopScroll();
-            recycler.smoothScrollToPosition(todayHeaderRow);
+            layoutManager.scrollToPositionWithOffset(todayHeaderRow, anchorOffset());
         }
     }
 
@@ -584,70 +556,6 @@ public final class AgendaHomeView extends FrameLayout {
             source.setAlpha(0f);
             stickySourceView = source;
         }
-    }
-
-    private void scheduleCapture(boolean force) {
-        if (force) {
-            captureBackdrop(true);
-            return;
-        }
-        long now = SystemClock.uptimeMillis();
-        if (now - lastCaptureMs >= 70L) {
-            captureBackdrop(true);
-            return;
-        }
-        if (captureScheduled) return;
-        captureScheduled = true;
-        handler.postDelayed(() -> {
-            captureScheduled = false;
-            captureBackdrop(true);
-        }, 80L);
-    }
-
-    private void captureBackdrop(boolean force) {
-        int width = recycler.getWidth();
-        int height = recycler.getHeight();
-        if (width <= 0 || height <= 0) return;
-        long now = SystemClock.uptimeMillis();
-        if (!force && now - lastCaptureMs < 60L) return;
-        lastCaptureMs = now;
-        int bw = Math.max(1, Math.round(width * 0.22f));
-        int bh = Math.max(1, Math.round(height * 0.22f));
-        if (backdrop == null || backdrop.isRecycled()
-                || backdrop.getWidth() != bw || backdrop.getHeight() != bh) {
-            if (backdrop != null && !backdrop.isRecycled()) backdrop.recycle();
-            try {
-                backdrop = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888);
-            } catch (Throwable error) {
-                backdrop = null;
-                return;
-            }
-        }
-        Canvas canvas = new Canvas(backdrop);
-        canvas.drawColor(COLOR_PAPER);
-        canvas.save();
-        canvas.scale(bw / (float) width, bh / (float) height);
-        recycler.draw(canvas);
-        canvas.restore();
-        if (topBlur != null && topBlur.getHeight() > 0) {
-            int topH = Math.max(1, Math.min(bh,
-                    Math.round(bh * topBlur.getHeight() / (float) height)));
-            if (topBackdrop == null || topBackdrop.isRecycled()
-                    || topBackdrop.getWidth() != bw || topBackdrop.getHeight() != topH) {
-                try {
-                    topBackdrop = Bitmap.createBitmap(bw, topH, Bitmap.Config.ARGB_8888);
-                } catch (Throwable error) {
-                    topBackdrop = null;
-                }
-            }
-            if (topBackdrop != null) {
-                Canvas topCanvas = new Canvas(topBackdrop);
-                topCanvas.drawBitmap(backdrop, new Rect(0, 0, bw, topH),
-                        new Rect(0, 0, bw, topH), copyPaint);
-                topBlur.setBackdrop(topBackdrop);
-            }
-        }
-        if (backdropListener != null) backdropListener.onBackdrop(backdrop);
     }
 
     @Override
@@ -860,16 +768,21 @@ public final class AgendaHomeView extends FrameLayout {
 
     private static final class HeaderHolder extends RecyclerView.ViewHolder {
         final LinearLayout wrapper;
+        final LinearLayout fullHead;
         final TextView dateView;
         final TextView weekdayView;
         final TextView weatherView;
+        final TextView compactDate;
 
-        HeaderHolder(LinearLayout wrapper, TextView dateView, TextView weekdayView, TextView weatherView) {
+        HeaderHolder(LinearLayout wrapper, LinearLayout fullHead, TextView dateView,
+                     TextView weekdayView, TextView weatherView, TextView compactDate) {
             super(wrapper);
             this.wrapper = wrapper;
+            this.fullHead = fullHead;
             this.dateView = dateView;
             this.weekdayView = weekdayView;
             this.weatherView = weatherView;
+            this.compactDate = compactDate;
         }
     }
 
@@ -1020,25 +933,52 @@ public final class AgendaHomeView extends FrameLayout {
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT));
         wrapper.addView(head, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(78)));
-        return new HeaderHolder(wrapper, dateView, weekdayView, weatherView);
+
+        // Empty future days collapse to the compact faded numeral from v4.
+        TextView compactDate = new TextView(getContext());
+        compactDate.setTextSize(TypedValue.COMPLEX_UNIT_SP, 40f);
+        compactDate.setTypeface(FONT_HEAD);
+        compactDate.setIncludeFontPadding(false);
+        compactDate.setLetterSpacing(-0.045f);
+        compactDate.setTextColor(0xFFC9C0B4);
+        compactDate.setPadding(dp(22), 0, dp(22), 0);
+        wrapper.addView(compactDate, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        return new HeaderHolder(wrapper, head, dateView, weekdayView, weatherView, compactDate);
+    }
+
+    private static boolean isCompactFutureDay(@Nullable AgendaFeed.Day day) {
+        return day != null && !day.today && day.date != null
+                && day.date.isAfter(LocalDate.now()) && day.items.isEmpty();
     }
 
     private void bindHeader(HeaderHolder holder, Row row, boolean sticky) {
         AgendaFeed.Day day = row.day;
         if (day == null) return;
-        int topPadding = sticky ? topBandHeight : 0;
-        int bottomPadding = dp(8) + (!sticky && row.sectionEnd ? dp(14) : 0);
-        holder.wrapper.setPadding(0, topPadding, 0, bottomPadding);
+        int stickyTop = sticky ? topBandHeight : 0;
+        if (isCompactFutureDay(day)) {
+            holder.fullHead.setVisibility(View.GONE);
+            holder.compactDate.setVisibility(View.VISIBLE);
+            holder.compactDate.setText(String.valueOf(day.dayOfMonth));
+            holder.wrapper.setPadding(0, stickyTop + dp(4), 0, dp(4));
+            return;
+        }
+        holder.compactDate.setVisibility(View.GONE);
+        holder.fullHead.setVisibility(View.VISIBLE);
+        int bottomPadding = dp(4) + (!sticky && row.sectionEnd ? dp(10) : 0);
+        holder.wrapper.setPadding(0, stickyTop + dp(5), 0, bottomPadding);
         holder.dateView.setText(String.valueOf(day.dayOfMonth));
-        holder.weekdayView.setText(day.weekday);
+        String weekday = day.weekday == null ? "" : day.weekday.trim();
+        holder.weekdayView.setText(weekday);
+        holder.weekdayView.setVisibility(weekday.isEmpty() ? View.GONE : View.VISIBLE);
         if (day.today) {
             holder.dateView.setTextColor(COLOR_CORAL);
             holder.weekdayView.setTextColor(COLOR_INK);
             holder.weatherView.setTextColor(COLOR_MUTED);
         } else {
             holder.dateView.setTextColor(COLOR_DATE_MUTED);
-            holder.weekdayView.setTextColor(COLOR_DATE_MUTED);
-            holder.weatherView.setTextColor(COLOR_DATE_MUTED);
+            holder.weekdayView.setTextColor(0xFFB7AEA2);
+            holder.weatherView.setTextColor(0xFFB7AEA2);
         }
         if (day.weather == null || day.weather.trim().isEmpty()) {
             holder.weatherView.setVisibility(View.GONE);
@@ -1289,10 +1229,11 @@ public final class AgendaHomeView extends FrameLayout {
         bodyLp.topMargin = dp(5);
         card.addView(body, bodyLp);
 
-        View divider = dashedDivider(0xFFF0D9CD);
+        View divider = new View(getContext());
+        divider.setBackgroundColor(COLOR_LINE);
         LinearLayout.LayoutParams dividerLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(2));
-        dividerLp.topMargin = dp(9);
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(1));
+        dividerLp.topMargin = dp(8);
         card.addView(divider, dividerLp);
 
         LinearLayout footer = new LinearLayout(getContext());
@@ -1459,10 +1400,11 @@ public final class AgendaHomeView extends FrameLayout {
         bodyLp.topMargin = dp(5);
         card.addView(body, bodyLp);
 
-        View divider = dashedDivider(0xFFF0D9CD);
+        View divider = new View(getContext());
+        divider.setBackgroundColor(COLOR_LINE);
         LinearLayout.LayoutParams dividerLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(2));
-        dividerLp.topMargin = dp(9);
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(1));
+        dividerLp.topMargin = dp(8);
         card.addView(divider, dividerLp);
 
         TextView readBtn = textView("查看 →", 11f, FONT_BOLD, COLOR_ACCENT);
