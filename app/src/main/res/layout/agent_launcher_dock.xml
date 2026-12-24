@@ -22,12 +22,14 @@
         android:orientation="vertical">
 
         <ImageView
+            android:id="@+id/agent_dock_mic_icon"
             android:layout_width="26dp"
             android:layout_height="26dp"
             android:contentDescription="@null"
             android:src="@drawable/ic_mic" />
 
         <TextView
+            android:id="@+id/agent_dock_voice_label"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="3dp"
@@ -35,15 +37,16 @@
             android:includeFontPadding="false"
             android:singleLine="true"
             android:text="语音"
-            android:textColor="@color/ink_soft"
+            android:textColor="#FF262626"
             android:textSize="12sp" />
     </LinearLayout>
 
     <View
+        android:id="@+id/agent_dock_divider"
         android:layout_width="32dp"
         android:layout_height="1dp"
         android:layout_gravity="center_horizontal"
-        android:background="@color/line"
+        android:background="#26000000"
         android:importantForAccessibility="no" />
 
     <LinearLayout
@@ -58,12 +61,14 @@
         android:orientation="vertical">
 
         <ImageView
+            android:id="@+id/agent_dock_text_icon"
             android:layout_width="24dp"
             android:layout_height="24dp"
             android:contentDescription="@null"
             android:src="@drawable/ic_chat" />
 
         <TextView
+            android:id="@+id/agent_dock_text_label"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="3dp"
@@ -71,7 +76,7 @@
             android:includeFontPadding="false"
             android:singleLine="true"
             android:text="文字"
-            android:textColor="@color/ink_soft"
+            android:textColor="#FF262626"
             android:textSize="12sp" />
     </LinearLayout>
 </LinearLayout>

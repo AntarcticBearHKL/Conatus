@@ -6,7 +6,9 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
+import android.content.res.Configuration;
 import android.graphics.PixelFormat;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
@@ -19,6 +21,8 @@ import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.WindowManager;
 import android.view.accessibility.AccessibilityNodeInfo;
+import android.widget.ImageView;
+import android.widget.TextView;
 
 /**
  * Function-oriented floating entry replacing the old round star bubble.
@@ -38,6 +42,14 @@ final class AgentLauncherOverlay {
     private static final int DOCK_WIDTH_DP = 68;
     private static final int DOCK_HEIGHT_DP = 128;
     private static final int DOCK_BLUR_RADIUS_DP = 24;
+    private static final int DOCK_CORNER_DP = 8;
+    private static final int DOCK_COLOR_LIGHT = 0xB3FFFFFF; // neutral white, no warm/yellow tint
+    private static final int DOCK_COLOR_DARK = 0xB3141414;  // neutral near-black
+    private static final int DOCK_FG_LIGHT = 0xFF262626;
+    private static final int DOCK_FG_DARK = 0xFFF5F5F5;
+    private static final int DOCK_DIVIDER_LIGHT = 0x26000000;
+    private static final int DOCK_DIVIDER_DARK = 0x33FFFFFF;
+    private static final int DOCK_ACCENT = 0xFFD95F3D;
 
     private static final Handler main = new Handler(Looper.getMainLooper());
     private static CreamAccessibilityService service;
@@ -132,6 +144,7 @@ final class AgentLauncherOverlay {
             screenH = service.getResources().getDisplayMetrics().heightPixels;
             widthPx = dp(service, DOCK_WIDTH_DP);
             heightPx = dp(service, DOCK_HEIGHT_DP);
+            if (dock != null) applyDockTheme(dock, service);
             if (added && dock != null && lp != null) {
                 applyDockWindowEffects(lp);
                 clampDockPosition(false);
@@ -266,6 +279,7 @@ final class AgentLauncherOverlay {
         if (LiveAgentSession.isSessionActive()) return;
         if (dock == null) dock = buildDock(service);
         if (dock == null) return;
+        applyDockTheme(dock, service);
         screenW = service.getResources().getDisplayMetrics().widthPixels;
         screenH = service.getResources().getDisplayMetrics().heightPixels;
         widthPx = dp(service, DOCK_WIDTH_DP);
@@ -305,6 +319,38 @@ final class AgentLauncherOverlay {
             Log.w(TAG, "Unable to show agent dock", error);
             added = false;
         }
+    }
+
+    /**
+     * Flat neutral solid fill (pure white in light mode, near-black in dark
+     * mode) with no warm/yellow tint. The live backdrop blur stays visible
+     * through the semi-transparent fill.
+     */
+    private static void applyDockTheme(View root, Context context) {
+        if (root == null || context == null) return;
+        boolean night = (context.getResources().getConfiguration().uiMode
+                & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+        int bgColor = night ? DOCK_COLOR_DARK : DOCK_COLOR_LIGHT;
+        int fgColor = night ? DOCK_FG_DARK : DOCK_FG_LIGHT;
+        int dividerColor = night ? DOCK_DIVIDER_DARK : DOCK_DIVIDER_LIGHT;
+        try {
+            GradientDrawable bg = new GradientDrawable();
+            bg.setShape(GradientDrawable.RECTANGLE);
+            bg.setColor(bgColor);
+            bg.setCornerRadius(dp(context, DOCK_CORNER_DP));
+            root.setBackground(bg);
+        } catch (Throwable ignored) {
+        }
+        ImageView mic = root.findViewById(R.id.agent_dock_mic_icon);
+        if (mic != null) mic.setColorFilter(DOCK_ACCENT);
+        ImageView chat = root.findViewById(R.id.agent_dock_text_icon);
+        if (chat != null) chat.setColorFilter(fgColor);
+        TextView voiceLabel = root.findViewById(R.id.agent_dock_voice_label);
+        if (voiceLabel != null) voiceLabel.setTextColor(fgColor);
+        TextView textLabel = root.findViewById(R.id.agent_dock_text_label);
+        if (textLabel != null) textLabel.setTextColor(fgColor);
+        View divider = root.findViewById(R.id.agent_dock_divider);
+        if (divider != null) divider.setBackgroundColor(dividerColor);
     }
 
     /** System backdrop blur behind the floating dock (with a flat translucent color fill). */
