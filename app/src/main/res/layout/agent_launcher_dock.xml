@@ -1,12 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/agent_dock_root"
-    android:layout_width="52dp"
-    android:layout_height="96dp"
+    android:layout_width="68dp"
+    android:layout_height="128dp"
     android:background="@drawable/agent_dock_bg"
     android:clickable="true"
+    android:clipToOutline="true"
     android:contentDescription="棱跃悬浮工具条：语音提问、文字对话"
-    android:elevation="10dp"
+    android:elevation="12dp"
     android:orientation="vertical">
 
     <LinearLayout
@@ -21,25 +22,25 @@
         android:orientation="vertical">
 
         <ImageView
-            android:layout_width="19dp"
-            android:layout_height="19dp"
+            android:layout_width="26dp"
+            android:layout_height="26dp"
             android:contentDescription="@null"
             android:src="@drawable/ic_mic" />
 
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="2dp"
+            android:layout_marginTop="3dp"
             android:fontFamily="@font/alibaba_puhuiti_bold"
             android:includeFontPadding="false"
             android:singleLine="true"
             android:text="语音"
             android:textColor="@color/ink_soft"
-            android:textSize="10sp" />
+            android:textSize="12sp" />
     </LinearLayout>
 
     <View
-        android:layout_width="24dp"
+        android:layout_width="32dp"
         android:layout_height="1dp"
         android:layout_gravity="center_horizontal"
         android:background="@color/line"
@@ -57,20 +58,20 @@
         android:orientation="vertical">
 
         <ImageView
-            android:layout_width="18dp"
-            android:layout_height="18dp"
+            android:layout_width="24dp"
+            android:layout_height="24dp"
             android:contentDescription="@null"
             android:src="@drawable/ic_chat" />
 
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="2dp"
+            android:layout_marginTop="3dp"
             android:fontFamily="@font/alibaba_puhuiti_bold"
             android:includeFontPadding="false"
             android:singleLine="true"
             android:text="文字"
             android:textColor="@color/ink_soft"
-            android:textSize="10sp" />
+            android:textSize="12sp" />
     </LinearLayout>
 </LinearLayout>

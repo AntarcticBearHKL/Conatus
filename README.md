@@ -36,7 +36,7 @@ Nothing Phone (4b) 上的 Agent-native 桌面。
     - **全局模型调用**：Agent 对话（`AgentRun` / `AgentChatController`）、通知分析（`NotificationAnalyzer`）、照片分析（`PhotoAnalyzer`）、主动层规划（`ProactiveEngine`）读取 `ProviderStore` 的 LLM Provider 启用项；首页语音 mic（`VoiceInput`）读取 AR Provider 启用项，均经 `ProviderClient` 调用，不再使用写死的 OpenCode Go endpoint / `agent_api_key` / `mimo-v2.6-flash`。未配置可用 AR Provider 时点击 mic 只提示「未配置 AR Provider，请先在 设置 → AR Provider 中配置」，不录音。悬浮窗 Live 通过 `LiveAgentConfig` 只读取 **Live Provider**（`live_state_json`），与普通 LLM / AR 完全隔离
     - 报告 / 回复不再放在抽屉里，只在首页时间流中查看
     - 抽屉与顶部模糊直接采样首页议程列表快照并做高斯模糊（`DrawerBlurView` 的 `RenderEffect`），没有弥散渐变
-- **全局悬浮工具条（语音 / 文字）**：无障碍服务（`CreamAccessibilityService`）在其他应用或棱跃首页桌面前台时通过 `TYPE_ACCESSIBILITY_OVERLAY` 显示贴边可拖动的竖向双键工具条（`AgentLauncherOverlay`，52×96dp，默认右侧约 55%，松手吸附最近左右边缘并记忆坐标）。**上半「语音」**打开快捷对话并自动开始一次语音录音；**下半「文字」**打开快捷对话并聚焦文字输入框。**不再使用圆形星球，也不再从悬浮入口启动 Skydive Live 实时接管**（实时接管需求暂缓）。工具条在棱跃首页桌面同样显示；仅在快捷对话浮层、实时接管（若启用）、棱跃全屏/内部页面（应用索引、会话页、Provider 设置等）与锁屏时隐藏，返回后自动出现。
+- **全局悬浮工具条（语音 / 文字）**：无障碍服务（`CreamAccessibilityService`）在其他应用或棱跃首页桌面前台时通过 `TYPE_ACCESSIBILITY_OVERLAY` 显示贴边可拖动的竖向双键工具条（`AgentLauncherOverlay`，68×128dp，8dp 小圆角，纯色半透明底 + 系统窗口背景实时模糊 `FLAG_BLUR_BEHIND`/`blurBehindRadius=24dp`，默认右侧约 55%，松手吸附最近左右边缘并记忆坐标）。**上半「语音」**打开快捷对话并自动开始一次语音录音；**下半「文字」**打开快捷对话并聚焦文字输入框。**不再使用圆形星球，也不再从悬浮入口启动 Skydive Live 实时接管**（实时接管需求暂缓）。工具条在棱跃首页桌面同样显示；仅在快捷对话浮层、实时接管（若启用）、棱跃全屏/内部页面（应用索引、会话页、Provider 设置等）与锁屏时隐藏，返回后自动出现。
 
 ## 悬浮对话（前台窗口互动）
 
@@ -46,7 +46,7 @@ Skydive 实时接管暂缓后，前台互动改为对话形式：点悬浮工具
 - **每轮默认附带前台截图 + UI 树**：`AgentChatController.setScreenContextEnabled(true)`（仅快捷对话开启）会在每条用户消息发送前抓取当前前台窗口的 UI 树（`snapshot(140)`，含 eid/坐标）和一张当前屏幕截图（JPEG，长边 ≤1280px），把 UI 树文本与截图作为同一条用户消息的上下文发给 **LLM Provider（DeepSeek V4.1 Flash）**；对话气泡只显示用户原文。模型可直接使用附带的 eid 调用 `tap_element` / `type_text` / `scroll` / `press_key` 等现有屏幕工具，界面变化后再调用 `observe_screen` / `capture_screenshot` 刷新，其余任务可继续使用现有 Agent 工具。
 - **穿透自身的快捷对话层**：`CreamAccessibilityService` 通过视图 id `:id/agent_overlay_root` 识别并跳过透明的 `AgentOverlayActivity` 窗口，在快捷对话浮层打开时仍取下层真实 App 窗口的截图与无障碍树（若下层是首页则取 MainActivity 窗口），不会把对话卡片或键盘当成目标屏幕。
 - **快捷对话卡片**：沿用 `AgentOverlayActivity` / `AgentChatController` 的圆角悬浮卡片；输入栏为 `ASK + 文本输入 + 麦克风 + SEND`，录音时麦克风变强调色并提示「正在收音，再点麦克风结束」，转写中提示「正在转写…」；转写完成后自动作为用户消息发送。
-- **悬浮工具条**：`AgentLauncherOverlay` 只保留「语音」「文字」两个功能键，可拖到任意位置并自动吸附左右边缘；打开快捷对话时工具条自动隐藏，关闭对话后重新出现。
+- **悬浮工具条**：`AgentLauncherOverlay` 只保留「语音」「文字」两个功能键（68×128dp，比旧球更大），8dp 小圆角、无描边纯色半透明底（`#A6FFFBF5`），并通过 `WindowManager.LayoutParams.FLAG_BLUR_BEHIND` + `setBlurBehindRadius(24dp)` 实时采样并模糊后面的 App 内容；可拖到任意位置并自动吸附左右边缘；打开快捷对话时工具条自动隐藏，关闭对话后重新出现。
 
 ## 实时接管（PRISM DIVE Live，暂缓）
 

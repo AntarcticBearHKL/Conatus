@@ -35,6 +35,9 @@ final class AgentLauncherOverlay {
     private static final String PREFS = "cream_launcher";
     private static final String PREF_X = "agent_dock_x";
     private static final String PREF_Y = "agent_dock_y";
+    private static final int DOCK_WIDTH_DP = 68;
+    private static final int DOCK_HEIGHT_DP = 128;
+    private static final int DOCK_BLUR_RADIUS_DP = 24;
 
     private static final Handler main = new Handler(Looper.getMainLooper());
     private static CreamAccessibilityService service;
@@ -77,8 +80,8 @@ final class AgentLauncherOverlay {
         touchSlop = ViewConfiguration.get(svc).getScaledTouchSlop();
         screenW = svc.getResources().getDisplayMetrics().widthPixels;
         screenH = svc.getResources().getDisplayMetrics().heightPixels;
-        widthPx = dp(svc, 52);
-        heightPx = dp(svc, 96);
+        widthPx = dp(svc, DOCK_WIDTH_DP);
+        heightPx = dp(svc, DOCK_HEIGHT_DP);
         if (!receiverRegistered) {
             try {
                 IntentFilter filter = new IntentFilter();
@@ -127,9 +130,10 @@ final class AgentLauncherOverlay {
             if (service == null || wm == null) return;
             screenW = service.getResources().getDisplayMetrics().widthPixels;
             screenH = service.getResources().getDisplayMetrics().heightPixels;
-            widthPx = dp(service, 52);
-            heightPx = dp(service, 96);
+            widthPx = dp(service, DOCK_WIDTH_DP);
+            heightPx = dp(service, DOCK_HEIGHT_DP);
             if (added && dock != null && lp != null) {
+                applyDockWindowEffects(lp);
                 clampDockPosition(false);
                 try {
                     wm.updateViewLayout(dock, lp);
@@ -264,8 +268,8 @@ final class AgentLauncherOverlay {
         if (dock == null) return;
         screenW = service.getResources().getDisplayMetrics().widthPixels;
         screenH = service.getResources().getDisplayMetrics().heightPixels;
-        widthPx = dp(service, 52);
-        heightPx = dp(service, 96);
+        widthPx = dp(service, DOCK_WIDTH_DP);
+        heightPx = dp(service, DOCK_HEIGHT_DP);
         SharedPreferences prefs = service.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         int defaultX = Math.max(0, screenW - widthPx);
         int defaultY = Math.max(dp(service, 24), Math.round(screenH * 0.55f) - heightPx / 2);
@@ -277,6 +281,7 @@ final class AgentLauncherOverlay {
                         | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
                         | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                 PixelFormat.TRANSLUCENT);
+        applyDockWindowEffects(params);
         params.gravity = Gravity.TOP | Gravity.START;
         params.x = clamp(prefs.getInt(PREF_X, defaultX), 0, Math.max(0, screenW - widthPx));
         params.y = clamp(prefs.getInt(PREF_Y, defaultY), 0, Math.max(0, screenH - heightPx));
@@ -299,6 +304,19 @@ final class AgentLauncherOverlay {
         } catch (Exception error) {
             Log.w(TAG, "Unable to show agent dock", error);
             added = false;
+        }
+    }
+
+    /** System backdrop blur behind the floating dock (with a flat translucent color fill). */
+    private static void applyDockWindowEffects(WindowManager.LayoutParams params) {
+        if (params == null || service == null) return;
+        if (android.os.Build.VERSION.SDK_INT >= 31) {
+            try {
+                params.flags |= WindowManager.LayoutParams.FLAG_BLUR_BEHIND;
+                params.setBlurBehindRadius(dp(service, DOCK_BLUR_RADIUS_DP));
+            } catch (Throwable error) {
+                Log.w(TAG, "Unable to set dock backdrop blur", error);
+            }
         }
     }
 
