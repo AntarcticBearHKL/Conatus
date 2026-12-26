@@ -13,6 +13,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.inputmethod.EditorInfo;
 import android.widget.EditText;
+import android.widget.ImageView;
 import android.widget.TextView;
 
 import androidx.annotation.NonNull;
@@ -316,18 +317,18 @@ public final class AppIndexAdapter extends RecyclerView.Adapter<RecyclerView.Vie
         }
         AppHolder holder = new AppHolder(inflater.inflate(
                 R.layout.item_app_index, parent, false));
-        holder.name.setOnClickListener(clicked -> {
+        holder.itemView.setOnClickListener(clicked -> {
             int position = holder.getBindingAdapterPosition();
             if (position == RecyclerView.NO_POSITION || position >= rows.size()) return;
             AppEntry entry = rows.get(position).app;
             if (entry != null) listener.onOpen(entry);
         });
-        holder.name.setOnLongClickListener(clicked -> {
+        holder.itemView.setOnLongClickListener(clicked -> {
             int position = holder.getBindingAdapterPosition();
             if (position == RecyclerView.NO_POSITION || position >= rows.size()) return false;
             AppEntry entry = rows.get(position).app;
             if (entry == null) return false;
-            holder.name.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+            holder.itemView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
             listener.onToggleFavorite(entry);
             return true;
         });
@@ -346,6 +347,7 @@ public final class AppIndexAdapter extends RecyclerView.Adapter<RecyclerView.Vie
             headerHolder.section.setText(row.header);
         } else if (holder instanceof AppHolder) {
             AppHolder appHolder = (AppHolder) holder;
+            appHolder.icon.setImageDrawable(row.app.icon);
             appHolder.name.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
             String key = favoriteKey(row.app);
             if (key != null && favoriteKeys.contains(key)) {
@@ -451,10 +453,12 @@ public final class AppIndexAdapter extends RecyclerView.Adapter<RecyclerView.Vie
     }
 
     private static final class AppHolder extends RecyclerView.ViewHolder {
+        final ImageView icon;
         final TextView name;
 
         AppHolder(@NonNull View itemView) {
             super(itemView);
+            icon = itemView.findViewById(R.id.index_icon);
             name = itemView.findViewById(R.id.index_name);
         }
     }
