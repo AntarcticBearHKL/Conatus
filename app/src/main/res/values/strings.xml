@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">PRISM DIVE</string>
-    <string name="accessibility_service_label">Prism Dive screen control</string>
-    <string name="accessibility_service_description">Lets the Prism Dive agent read the current screen and tap, type, or scroll in other apps when you ask it to. The service only acts when a tool is called.</string>
+    <string name="app_name">意动桌面</string>
+    <string name="accessibility_service_label">意动桌面 屏幕控制</string>
+    <string name="accessibility_service_description">允许意动桌面读取当前屏幕，并在你要求时点击、输入或滑动其他应用。该服务只会在工具被调用时执行操作。</string>
     <string name="close_search">CLOSE</string>
     <string name="no_results">NO MATCHING APPS</string>
     <string name="cannot_open">CAN\'T OPEN THIS APP</string>
@@ -30,15 +30,15 @@
     <string name="agent_original">RAW JSON</string>
     <string name="agent_formatted">FORMATTED</string>
     <string name="agent_you">你</string>
-    <string name="agent_reply">棱跃</string>
+    <string name="agent_reply">意动桌面</string>
     <string name="agent_error_prefix">FAILED: %1$s</string>
     <string name="agent_tool_failed">FAILED</string>
     <string name="agent_no_content">NO CONTENT</string>
 
-    <string name="agent_control_active">PRISM DIVE</string>
-    <string name="agent_control_format">PRISM DIVE · %1$s</string>
+    <string name="agent_control_active">意动桌面</string>
+    <string name="agent_control_format">意动桌面 · %1$s</string>
     <string name="agent_control_stop">STOP</string>
-    <string name="agent_control_hint">PRISM DIVE 接管中，触摸已锁定；点 STOP 终止接管</string>
+    <string name="agent_control_hint">意动桌面 接管中，触摸已锁定；点 STOP 终止接管</string>
     <string name="agent_control_stopped">已停止，控制权已交还</string>
     <string name="agent_control_working">正在操作</string>
     <string name="agent_control_open">正在打开</string>

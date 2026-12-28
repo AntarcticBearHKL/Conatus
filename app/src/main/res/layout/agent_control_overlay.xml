@@ -65,7 +65,7 @@
             android:paddingBottom="5dp"
             android:singleLine="true"
             android:text="@string/agent_control_stop"
-            android:textColor="@color/cream"
+            android:textColor="@color/paper"
             android:textSize="10sp" />
     </LinearLayout>
 </FrameLayout>

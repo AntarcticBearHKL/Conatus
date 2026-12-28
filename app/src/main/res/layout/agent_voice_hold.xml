@@ -6,7 +6,7 @@
     android:background="#E8FFFFFA"
     android:importantForAccessibility="noHideDescendants">
 
-    <com.cream.launcher.VoiceArcView
+    <com.conatus.launcher.VoiceArcView
         android:id="@+id/agent_voice_hold_arc"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"

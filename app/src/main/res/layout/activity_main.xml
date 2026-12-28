@@ -1,21 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
-<com.cream.launcher.SearchOverlayLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<com.conatus.launcher.SearchOverlayLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/root"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@color/cream">
+    android:background="@color/paper">
 
     <FrameLayout
         android:id="@+id/home_layer"
         android:layout_width="match_parent"
         android:layout_height="match_parent">
 
-        <com.cream.launcher.AgendaHomeView
+        <com.conatus.launcher.AgendaHomeView
             android:id="@+id/agenda_home"
             android:layout_width="match_parent"
             android:layout_height="match_parent" />
 
-        <com.cream.launcher.HomeDrawer
+        <com.conatus.launcher.HomeDrawer
             android:id="@+id/home_drawer"
             android:layout_width="match_parent"
             android:layout_height="match_parent" />
@@ -34,7 +34,7 @@
         android:layout_height="match_parent"
         android:layout_marginTop="64dp"
         android:layout_marginBottom="30dp"
-        android:background="@color/cream"
+        android:background="@color/paper"
         android:clickable="true"
         android:focusable="true"
         android:orientation="vertical"
@@ -112,7 +112,7 @@
         android:layout_height="match_parent"
         android:layout_gravity="top"
         android:layout_marginTop="0dp"
-        android:background="@color/cream"
+        android:background="@color/paper"
         android:clickable="true"
         android:clipChildren="false"
         android:orientation="vertical"
@@ -141,7 +141,7 @@
                     android:paddingBottom="16dp"
                     android:scrollbars="none" />
 
-                <com.cream.launcher.AlphabetRailView
+                <com.conatus.launcher.AlphabetRailView
                     android:id="@+id/alphabet_rail"
                     android:layout_width="84dp"
                     android:layout_height="wrap_content"
@@ -170,7 +170,7 @@
         android:id="@+id/surface_full_host"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:background="@color/cream"
+        android:background="@color/paper"
         android:clickable="true"
         android:focusable="true"
         android:visibility="gone" />
@@ -179,8 +179,8 @@
         android:id="@+id/internal_page_host"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:background="@color/cream"
+        android:background="@color/paper"
         android:clickable="true"
         android:focusable="true"
         android:visibility="gone" />
-</com.cream.launcher.SearchOverlayLayout>
+</com.conatus.launcher.SearchOverlayLayout>

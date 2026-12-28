@@ -32,7 +32,7 @@
             android:importantForAccessibility="no" />
     </FrameLayout>
 
-    <com.cream.launcher.MaxHeightScrollView
+    <com.conatus.launcher.MaxHeightScrollView
         android:id="@+id/live_panel_scroll"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -46,7 +46,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="vertical" />
-    </com.cream.launcher.MaxHeightScrollView>
+    </com.conatus.launcher.MaxHeightScrollView>
 
     <LinearLayout
         android:id="@+id/live_panel_footer"
@@ -107,7 +107,7 @@
             android:paddingBottom="10dp"
             android:singleLine="true"
             android:text="结束"
-            android:textColor="@color/cream"
+            android:textColor="@color/paper"
             android:textSize="14sp" />
     </LinearLayout>
 </LinearLayout>

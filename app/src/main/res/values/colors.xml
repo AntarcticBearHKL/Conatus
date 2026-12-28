@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="cream">#FFFFFA</color>
-    <color name="cream_sheet">#FFFEFB</color>
+    <color name="paper">#FFFFFA</color>
+    <color name="paper_sheet">#FFFEFB</color>
 
     <color name="ink">#2B261C</color>
     <color name="ink_soft">#4D4537</color>

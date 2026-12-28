@@ -39,7 +39,7 @@
         </FrameLayout>
     </FrameLayout>
 
-    <com.cream.launcher.MaxHeightScrollView
+    <com.conatus.launcher.MaxHeightScrollView
         android:id="@+id/agent_scroll"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -56,7 +56,7 @@
             android:paddingStart="14dp"
             android:paddingEnd="14dp"
             android:paddingBottom="5dp" />
-    </com.cream.launcher.MaxHeightScrollView>
+    </com.conatus.launcher.MaxHeightScrollView>
 
     <View
         android:layout_width="match_parent"

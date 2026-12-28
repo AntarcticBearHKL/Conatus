@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.CreamLauncher" parent="@android:style/Theme.Material.Light.NoActionBar">
-        <item name="android:windowBackground">@color/cream</item>
-        <item name="android:colorBackground">@color/cream</item>
+    <style name="Theme.ConatusLauncher" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/paper</item>
+        <item name="android:colorBackground">@color/paper</item>
         <item name="android:fontFamily">@font/alibaba_puhuiti</item>
-        <item name="android:textViewStyle">@style/Widget.Cream.TextView</item>
-        <item name="android:editTextStyle">@style/Widget.Cream.EditText</item>
-        <item name="android:alertDialogTheme">@style/Theme.CreamLauncher.Dialog</item>
+        <item name="android:textViewStyle">@style/Widget.Conatus.TextView</item>
+        <item name="android:editTextStyle">@style/Widget.Conatus.EditText</item>
+        <item name="android:alertDialogTheme">@style/Theme.ConatusLauncher.Dialog</item>
 
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
@@ -26,7 +26,7 @@
     <!-- Translucent host for the floating agent conversation panel summoned by
          the accessibility bubble. The panel itself is drawn as a rounded card
          over the app underneath, not as a full-screen page. -->
-    <style name="Theme.CreamLauncher.Floating" parent="@style/Theme.CreamLauncher">
+    <style name="Theme.ConatusLauncher.Floating" parent="@style/Theme.ConatusLauncher">
         <item name="android:windowIsTranslucent">true</item>
         <item name="android:windowIsFloating">false</item>
         <item name="android:windowBackground">@android:color/transparent</item>
@@ -34,38 +34,38 @@
         <item name="android:backgroundDimEnabled">false</item>
         <item name="android:windowNoTitle">true</item>
         <item name="android:windowDisablePreview">true</item>
-        <item name="android:windowAnimationStyle">@style/Animation.Cream.Floating</item>
+        <item name="android:windowAnimationStyle">@style/Animation.Conatus.Floating</item>
     </style>
 
-    <style name="Animation.Cream.Floating" parent="@android:style/Animation.Activity">
+    <style name="Animation.Conatus.Floating" parent="@android:style/Animation.Activity">
         <item name="android:activityOpenEnterAnimation">@android:anim/fade_in</item>
         <item name="android:activityOpenExitAnimation">@android:anim/fade_out</item>
         <item name="android:activityCloseEnterAnimation">@android:anim/fade_in</item>
         <item name="android:activityCloseExitAnimation">@android:anim/fade_out</item>
     </style>
 
-    <style name="Widget.Cream.TextView" parent="@android:style/Widget.Material.TextView">
+    <style name="Widget.Conatus.TextView" parent="@android:style/Widget.Material.TextView">
         <item name="android:fontFamily">@font/alibaba_puhuiti</item>
     </style>
 
-    <style name="Widget.Cream.EditText" parent="@android:style/Widget.Material.EditText">
+    <style name="Widget.Conatus.EditText" parent="@android:style/Widget.Material.EditText">
         <item name="android:fontFamily">@font/alibaba_puhuiti</item>
     </style>
 
-    <style name="Theme.CreamLauncher.Dialog" parent="@android:style/Theme.Material.Light.Dialog.Alert">
+    <style name="Theme.ConatusLauncher.Dialog" parent="@android:style/Theme.Material.Light.Dialog.Alert">
         <item name="android:fontFamily">@font/alibaba_puhuiti</item>
-        <item name="android:textViewStyle">@style/Widget.Cream.TextView</item>
-        <item name="android:editTextStyle">@style/Widget.Cream.EditText</item>
-        <item name="android:buttonStyle">@style/Widget.Cream.Button</item>
-        <item name="android:borderlessButtonStyle">@style/Widget.Cream.BorderlessButton</item>
+        <item name="android:textViewStyle">@style/Widget.Conatus.TextView</item>
+        <item name="android:editTextStyle">@style/Widget.Conatus.EditText</item>
+        <item name="android:buttonStyle">@style/Widget.Conatus.Button</item>
+        <item name="android:borderlessButtonStyle">@style/Widget.Conatus.BorderlessButton</item>
         <item name="android:scrollbars">none</item>
     </style>
 
-    <style name="Widget.Cream.Button" parent="@android:style/Widget.Material.Button">
+    <style name="Widget.Conatus.Button" parent="@android:style/Widget.Material.Button">
         <item name="android:fontFamily">@font/alibaba_puhuiti</item>
     </style>
 
-    <style name="Widget.Cream.BorderlessButton" parent="@android:style/Widget.Material.Button.Borderless">
+    <style name="Widget.Conatus.BorderlessButton" parent="@android:style/Widget.Material.Button.Borderless">
         <item name="android:fontFamily">@font/alibaba_puhuiti</item>
     </style>
 </resources>

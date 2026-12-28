@@ -5,7 +5,7 @@
     android:layout_height="128dp"
     android:background="@drawable/agent_dock_bg"
     android:clickable="true"
-    android:contentDescription="棱跃悬浮工具条：按住说话，拖出可选择发文字或取消；隐藏">
+    android:contentDescription="意动桌面悬浮工具条：按住说话，拖出可选择发文字或取消；隐藏">
 
     <LinearLayout
         android:id="@+id/agent_dock_content"
