@@ -302,7 +302,7 @@ final class NotificationAnalyzer {
             runNextBatch(thread);
         } catch (Throwable error) {
             Log.w(TAG, "notification conversation failed", error);
-            appendAssistant(thread, "分析失败：" + clip(message(error), 300), null, true);
+            appendAssistant(thread, "分析失败：" + clip(message(error), 300), null, true, null);
             persistThreads();
         } finally {
             synchronized (thread) {
@@ -356,19 +356,20 @@ final class NotificationAnalyzer {
             } catch (Exception error) {
                 Log.w(TAG, "notification LLM request failed", error);
                 appendAssistant(thread, "分析失败：" + clip(message(error), 300),
-                        null, true);
+                        null, true, null);
                 persistThreads();
                 return;
             }
             if (message == null) {
-                appendAssistant(thread, "分析失败：模型没有返回结果", null, true);
+                appendAssistant(thread, "分析失败：模型没有返回结果", null, true, null);
                 persistThreads();
                 return;
             }
             String content = cleanContent(message.optString("content", ""));
             JSONArray toolCalls = message.optJSONArray("tool_calls");
             boolean hasToolCalls = toolCalls != null && toolCalls.length() > 0;
-            appendAssistant(thread, content, toolCalls, false);
+            appendAssistant(thread, content, toolCalls, false,
+                    message.optString("reasoning_content", ""));
             if (!hasToolCalls && !content.trim().isEmpty()) hadText = true;
             if (hasToolCalls) {
                 for (int i = 0; i < toolCalls.length(); i++) {
@@ -391,7 +392,7 @@ final class NotificationAnalyzer {
         if (!hadText) {
             appendAssistant(thread,
                     thread.summary.isEmpty() ? "通知报告已更新。" : thread.summary,
-                    null, true);
+                    null, true, null);
         }
         persistThreads();
     }
@@ -798,6 +799,15 @@ final class NotificationAnalyzer {
             if (role.isEmpty()) continue;
             copy.put("role", role);
             if (source.has("content")) copy.put("content", source.optString("content"));
+            if ("assistant".equals(role)) {
+                Object rc = source.opt("reasoning_content");
+                String reasoning = rc instanceof String ? (String) rc : "";
+                if (reasoning.isEmpty()) {
+                    Object alias = source.opt("reasoning");
+                    reasoning = alias instanceof String ? (String) alias : "";
+                }
+                if (!reasoning.isEmpty()) copy.put("reasoning_content", reasoning);
+            }
             if (source.has("tool_calls")) copy.put("tool_calls", source.optJSONArray("tool_calls"));
             if (source.has("tool_call_id")) copy.put("tool_call_id", source.optString("tool_call_id"));
             if (source.has("name")) copy.put("name", source.optString("name"));
@@ -931,12 +941,15 @@ final class NotificationAnalyzer {
     }
 
     private void appendAssistant(ThreadState thread, String content,
-                                 JSONArray toolCalls, boolean hidden) {
+                                 JSONArray toolCalls, boolean hidden, String reasoning) {
         try {
             JSONObject message = new JSONObject()
                     .put("role", "assistant")
                     .put("content", cleanContent(content))
                     .put("ui_time", System.currentTimeMillis());
+            if (reasoning != null && !reasoning.isEmpty()) {
+                message.put("reasoning_content", reasoning);
+            }
             if (toolCalls != null && toolCalls.length() > 0) {
                 message.put("tool_calls", toolCalls);
             }

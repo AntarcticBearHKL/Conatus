@@ -1397,6 +1397,12 @@ public final class AgentRun {
                         if ("ui_reasoning".equals(key) || "ui_hidden".equals(key)) continue;
                         copy.put(key, message.opt(key));
                     }
+                    if ("assistant".equals(message.optString("role", ""))) {
+                        String reasoning = optionalString(message, "reasoning_content");
+                        if (reasoning.isEmpty()) reasoning = optionalString(message, "ui_reasoning");
+                        if (reasoning.isEmpty()) reasoning = optionalString(message, "reasoning");
+                        if (!reasoning.isEmpty()) copy.put("reasoning_content", reasoning);
+                    }
                     out.put(copy);
                 } catch (Exception ignored) {
                 }

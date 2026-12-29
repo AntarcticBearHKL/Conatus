@@ -782,6 +782,15 @@ final class ProviderClient {
             copy.put("role", role);
             Object content = m.opt("content");
             copy.put("content", content == null || content == JSONObject.NULL ? "" : content);
+            if ("assistant".equals(role)) {
+                Object rc = m.opt("reasoning_content");
+                String reasoning = rc instanceof String ? (String) rc : "";
+                if (reasoning.isEmpty()) {
+                    Object alias = m.opt("reasoning");
+                    reasoning = alias instanceof String ? (String) alias : "";
+                }
+                if (!reasoning.isEmpty()) copy.put("reasoning_content", reasoning);
+            }
             if ("assistant".equals(role) && m.has("tool_calls")) copy.put("tool_calls", m.optJSONArray("tool_calls"));
             if ("tool".equals(role)) {
                 copy.put("tool_call_id", m.optString("tool_call_id", ""));

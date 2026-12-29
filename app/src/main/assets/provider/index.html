@@ -727,17 +727,23 @@ html, body { background: transparent; -webkit-text-size-adjust: 100%; }
     }
     return '调用失败，请检查 Base URL、协议、API Key 与模型 ID。';
   }
+  function withReasoning(source, message) {
+    if (message.role !== 'assistant') return message;
+    const r = (typeof source.reasoning_content === 'string' && source.reasoning_content) ? source.reasoning_content : (typeof source.reasoning === 'string' ? source.reasoning : '');
+    if (r) message.reasoning_content = r;
+    return message;
+  }
   function directMessages(input) {
-    if (Array.isArray(input.messages) && input.messages.length) return input.messages.map((x) => ({ role: x.role === 'assistant' ? 'assistant' : 'user', content: String(x.content == null ? '' : x.content) }));
+    if (Array.isArray(input.messages) && input.messages.length) return input.messages.map((x) => withReasoning(x, { role: x.role === 'assistant' ? 'assistant' : 'user', content: String(x.content == null ? '' : x.content) }));
     return [{ role: 'user', content: String(input.prompt == null ? 'ping' : input.prompt) }];
   }
   function buildDirectBody(protocol, modelId, rawMessages, opts) {
-    const messages = rawMessages.map((x) => ({ role: x.role === 'assistant' ? 'assistant' : 'user', content: String(x.content == null ? '' : x.content) }));
+    const messages = rawMessages.map((x) => withReasoning(x, { role: x.role === 'assistant' ? 'assistant' : 'user', content: String(x.content == null ? '' : x.content) }));
     const maxTokens = Number.isFinite(Number(opts.maxTokens)) && Number(opts.maxTokens) > 0 ? Math.round(Number(opts.maxTokens)) : 512;
     const image = opts.imageB64 || null;
     const tools = Array.isArray(opts.tools) ? opts.tools : null;
     if (protocol === 'openai-chat') {
-      let msgs = messages.map((m) => ({ role: m.role, content: m.content }));
+      let msgs = messages.map((m) => { const row = { role: m.role, content: m.content }; if (m.role === 'assistant' && m.reasoning_content) row.reasoning_content = m.reasoning_content; return row; });
       if (opts.system) msgs.unshift({ role: 'system', content: String(opts.system) });
       if (image) {
         const last = [...msgs].reverse().find((m) => m.role === 'user');
